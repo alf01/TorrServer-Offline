@@ -456,10 +456,20 @@ func (t *Torrent) offlineLiveFile(fileID int) (*torrent.File, error) {
 
 // streamOfflineLive plays a file of an offline torrent that is still being
 // downloaded. The offline storage has no stream cache, so the file is read
-// through the reader of the BitTorrent client: it requests the pieces under
-// the playback position with priority (on top of the sequential download of
-// the whole torrent) and reads the pieces already verified from disk.
+// through the reader of the BitTorrent client. The download worker gives
+// playback the bandwidth while the reader's readahead still needs pieces.
 func (t *Torrent) streamOfflineLive(fileID int, req *http.Request, resp http.ResponseWriter) error {
+	playback := t.offPlayback
+	reader := &offlinePlaybackReader{ctx: req.Context(), playback: playback}
+	playback.mu.Lock()
+	if t.OfflineReady() {
+		playback.mu.Unlock()
+		return t.streamOffline(fileID, req, resp)
+	}
+	playback.readers[reader] = &offlinePlaybackDemand{}
+	playback.mu.Unlock()
+	defer reader.close()
+
 	atomic.AddInt32(&activeStreams, 1)
 	defer atomic.AddInt32(&activeStreams, -1)
 
@@ -478,27 +488,7 @@ func (t *Torrent) streamOfflineLive(fileID int, req *http.Request, resp http.Res
 		return err
 	}
 
-	reader := file.NewReader()
-	reader.SetResponsive()
-	reader.SetReadahead(offlineStreamReadahead)
-	closeReader := closeOnce(reader)
-	defer closeReader()
-
-	// A read waiting for a piece blocks until the piece arrives: close the
-	// reader when the client disconnects or the torrent is closed, which
-	// makes the blocked read return.
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-req.Context().Done():
-		case <-t.closed:
-		case <-done:
-			return
-		}
-		closeReader()
-	}()
-
+	reader.file = file
 	t.prepareStreamResponse(resp, req, fileID, file.Path())
 	http.ServeContent(resp, req, file.Path(), time.Unix(t.Timestamp, 0), reader)
 	return nil
@@ -554,7 +544,7 @@ const (
 type offlineWindow struct {
 	base, size   int
 	total        int
-	prioritized  map[int]struct{}
+	prioritized  map[int]bool // true for pieces ahead of playback
 	lastVerified int
 	lastProgress time.Time
 }
@@ -570,7 +560,7 @@ func newOfflineWindow(pieceLen int64, pieces int) *offlineWindow {
 		base = pieces
 	}
 	return &offlineWindow{base: base, size: base, total: pieces,
-		prioritized: make(map[int]struct{}), lastProgress: time.Now()}
+		prioritized: make(map[int]bool), lastProgress: time.Now()}
 }
 
 // progress updates the window size bookkeeping: on any new verified piece the
@@ -591,7 +581,7 @@ func (w *offlineWindow) progress(complete int, now time.Time) {
 	}
 }
 
-func (w *offlineWindow) update(gt *torrent.Torrent, off *offline.Storage, hash metainfo.Hash) {
+func (w *offlineWindow) update(gt *torrent.Torrent, off *offline.Storage, hash metainfo.Hash, ahead offlinePieceRange) {
 	complete, _, _, ok := off.Stats(hash)
 	if !ok {
 		return
@@ -599,20 +589,28 @@ func (w *offlineWindow) update(gt *torrent.Torrent, off *offline.Storage, hash m
 	w.progress(complete, time.Now())
 
 	want := off.NextIncomplete(hash, w.size)
-	wantSet := make(map[int]struct{}, len(want))
+	wantSet := make(map[int]bool, len(want))
 	for _, i := range want {
-		wantSet[i] = struct{}{}
-		if _, ok := w.prioritized[i]; !ok {
-			gt.Piece(i).SetPriority(torrent.PiecePriorityNormal)
-			w.prioritized[i] = struct{}{}
+		wantSet[i] = false
+	}
+	for _, i := range off.IncompleteInRange(hash, ahead.first, ahead.end) {
+		wantSet[i] = true
+	}
+	for i, ahead := range wantSet {
+		if previous, ok := w.prioritized[i]; !ok || previous != ahead {
+			priority := torrent.PiecePriorityNormal
+			if ahead {
+				priority = torrent.PiecePriorityHigh
+			}
+			gt.Piece(i).SetPriority(priority)
 		}
 	}
 	for i := range w.prioritized {
 		if _, ok := wantSet[i]; !ok {
 			gt.Piece(i).SetPriority(torrent.PiecePriorityNone)
-			delete(w.prioritized, i)
 		}
 	}
+	w.prioritized = wantSet
 }
 
 // runOffline drives the download of an offline torrent: waits (without a
@@ -642,13 +640,40 @@ func (t *Torrent) runOffline(autoAdded bool) {
 	}
 	log.TLogln("offline: start download", t.Hash().HexString(), "dir", t.offlineBase(),
 		"completed", gt.BytesCompleted(), "of", gt.Length())
-	var win *offlineWindow
-	if info := gt.Info(); t.offStore != nil && info != nil {
-		win = newOfflineWindow(info.PieceLength, info.NumPieces())
-		win.update(gt, t.offStore, t.Hash())
-	} else {
-		gt.DownloadAll()
+	hash := t.Hash()
+	playback := t.offPlayback
+	win := newOfflineWindow(gt.Info().PieceLength, gt.Info().NumPieces())
+	yielded := false
+	var lastAhead offlinePieceRange
+	updateWindow := func(tick bool) {
+		buffering, ahead := playback.priority(yielded, func(first, end int) (int, int64) {
+			piece := t.offStore.FirstIncomplete(hash, first, end)
+			if piece < 0 {
+				return -1, 0
+			}
+			return piece, gt.PieceBytesMissing(piece)
+		})
+		changedFocus := ahead != lastAhead && (ahead.first >= lastAhead.end || lastAhead.first >= ahead.end)
+		switch {
+		case buffering && !yielded:
+			for i := range win.prioritized {
+				gt.Piece(i).SetPriority(torrent.PiecePriorityNone)
+			}
+			clear(win.prioritized)
+		case !buffering && (yielded || tick || changedFocus):
+			if yielded {
+				win.size = win.base
+				win.lastProgress = time.Now()
+			}
+			win.update(gt, t.offStore, hash, ahead)
+			lastAhead = ahead
+		}
+		if buffering != yielded {
+			gt.RefreshPrioritizedRequests()
+		}
+		yielded = buffering
 	}
+	updateWindow(true)
 
 	if autoAdded {
 		unlock := lockOfflineTransition(t.Hash())
@@ -662,29 +687,39 @@ func (t *Torrent) runOffline(autoAdded bool) {
 	lastLog := time.Now()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
+
+	// Refill a draining window without waiting for the maintenance tick.
+	// Batch verification events to keep the scheduler work bounded.
+	verifiedChanged := t.offStore.VerifiedPiecesChanged(hash)
+	refill := time.NewTicker(250 * time.Millisecond)
+	defer refill.Stop()
 	for {
 		select {
 		case <-t.closed:
 			log.TLogln("offline: torrent closed", t.Hash().HexString(), "completed", gt.BytesCompleted())
 			return
+		case <-playback.changed:
+			updateWindow(false)
+		case <-refill.C:
+			select {
+			case <-verifiedChanged:
+				// Let widened windows for sparse swarms keep their usual
+				// maintenance cadence and finish the newly available pieces.
+				if yielded || win.size == win.base {
+					updateWindow(true)
+				}
+			default:
+			}
 		case <-tick.C:
 			if t.OfflineState() != state.OfflineDownloading {
 				return
 			}
-			if win != nil {
-				win.update(gt, t.offStore, t.Hash())
-			}
+			updateWindow(true)
 			if time.Since(lastLog) >= 15*time.Second {
 				lastLog = time.Now()
 				verified := ""
-				if t.offStore != nil {
-					if c, n, _, ok := t.offStore.Stats(t.Hash()); ok {
-						wsz := 0
-						if win != nil {
-							wsz = win.size
-						}
-						verified = fmt.Sprintf("| verified pieces %d of %d, window %d", c, n, wsz)
-					}
+				if c, n, _, ok := t.offStore.Stats(hash); ok {
+					verified = fmt.Sprintf("| verified pieces %d of %d, window %d", c, n, len(win.prioritized))
 				}
 				log.TLogln("offline: progress", t.Hash().HexString(), gt.BytesCompleted(), "of", gt.Length(), verified)
 			}
@@ -709,6 +744,15 @@ func (t *Torrent) finishOffline() bool {
 		// overwrite the state the user has chosen
 		return true
 	}
+	// Keep live readers open when the last piece is verified. Once the current
+	// requests end, new streams can open the ready copy directly from disk.
+	playback := t.offPlayback
+	playback.mu.Lock()
+	defer playback.mu.Unlock()
+	if len(playback.readers) != 0 {
+		return false
+	}
+
 	hash := t.Hash()
 	title := t.Title
 

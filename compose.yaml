@@ -1,0 +1,19 @@
+services:
+  torrserver:
+    image: torrserver-offline:matrix152-local.4
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TORRSERVER_PUBLISH_PORT:-8090}:8090"
+    volumes:
+      - state:/state
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:uid=65532,gid=65532,mode=0700
+
+volumes:
+  state:

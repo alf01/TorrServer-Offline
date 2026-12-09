@@ -114,6 +114,16 @@ func (s *Storage) Stats(ih metainfo.Hash) (complete, total int, verified int64, 
 	return ts.completeCount(), len(ts.state), ts.verifiedBytes(), true
 }
 
+// VerifiedPiecesChanged yields a coalesced signal when a new piece is verified.
+func (s *Storage) VerifiedPiecesChanged(ih metainfo.Hash) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ts := s.torrents[ih]; ts != nil {
+		return ts.verifiedChanged
+	}
+	return nil
+}
+
 // NextIncomplete returns the indexes of the first n pieces that are not verified yet.
 func (s *Storage) NextIncomplete(ih metainfo.Hash, n int) []int {
 	s.mu.Lock()
@@ -134,6 +144,48 @@ func (s *Storage) NextIncomplete(ih metainfo.Hash, n int) []int {
 		}
 	}
 	return out
+}
+
+// FirstIncomplete finds the first gap in playback's piece range, or -1.
+func (s *Storage) FirstIncomplete(ih metainfo.Hash, first, end int) int {
+	s.mu.Lock()
+	ts := s.torrents[ih]
+	s.mu.Unlock()
+	if ts == nil {
+		return -1
+	}
+
+	ts.cmu.Lock()
+	defer ts.cmu.Unlock()
+	for i := first; i < min(end, len(ts.state)); i++ {
+		if ts.state[i] != pieceComplete {
+			return i
+		}
+	}
+	return -1
+}
+
+// IncompleteInRange lists the missing pieces within the given playback lead.
+func (s *Storage) IncompleteInRange(ih metainfo.Hash, first, end int) []int {
+	if first >= end {
+		return nil
+	}
+	s.mu.Lock()
+	ts := s.torrents[ih]
+	s.mu.Unlock()
+	if ts == nil {
+		return nil
+	}
+
+	ts.cmu.Lock()
+	defer ts.cmu.Unlock()
+	var pieces []int
+	for i := first; i < min(end, len(ts.state)); i++ {
+		if ts.state[i] != pieceComplete {
+			pieces = append(pieces, i)
+		}
+	}
+	return pieces
 }
 
 func (s *Storage) Close() error {
@@ -176,6 +228,7 @@ type fileHandle struct {
 }
 
 type torrentStore struct {
+	verifiedChanged chan struct{}
 	owner    *Storage
 	hash     metainfo.Hash
 	files    []File
@@ -211,6 +264,7 @@ type torrentStore struct {
 
 func newTorrentStore(owner *Storage, base string, info *metainfo.Info, ih metainfo.Hash) *torrentStore {
 	ts := &torrentStore{
+		verifiedChanged: make(chan struct{}, 1),
 		owner:    owner,
 		hash:     ih,
 		files:    Files(base, ih, info),
@@ -748,6 +802,12 @@ func (p *pieceImpl) setState(st uint8) {
 	if p.idx >= 0 && p.idx < len(p.ts.state) && p.ts.state[p.idx] != st {
 		p.ts.state[p.idx] = st
 		p.ts.dirty = true
+		if st == pieceComplete {
+			select {
+			case p.ts.verifiedChanged <- struct{}{}:
+			default:
+			}
+		}
 	}
 	p.ts.cmu.Unlock()
 }

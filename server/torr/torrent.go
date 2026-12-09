@@ -65,6 +65,7 @@ type Torrent struct {
 	offlinePin   bool   // the offline copy is protected from the rotation (muOffline)
 	muOffline    sync.RWMutex
 	offStore     *offline.Storage // set for torrents that are downloaded in offline mode
+	offPlayback  *offlinePlayback
 }
 
 func NewTorrent(spec *torrent.TorrentSpec, bt *BTServer) (*Torrent, error) {
@@ -189,6 +190,12 @@ func newTorrent(spec *torrent.TorrentSpec, bt *BTServer, offlineAdd *Torrent) (*
 	torr.Timestamp = time.Now().Unix()
 	torr.offlineState = offlineState
 	torr.offStore = offStore
+	if offStore != nil {
+		torr.offPlayback = &offlinePlayback{
+			readers: make(map[*offlinePlaybackReader]*offlinePlaybackDemand),
+			changed: make(chan struct{}, 1),
+		}
+	}
 	if offlineState != "" {
 		torr.offlineDir = offlineDir
 	}

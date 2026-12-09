@@ -1,0 +1,15 @@
+*
+!Dockerfile
+!Dockerfile.android-toolchain
+!server
+!server/**
+!web
+!web/**
+!gen_web.go
+!torrent-offline-requests.go
+!android-app
+!android-app/**
+!android-server-overlay
+!android-server-overlay/**
+web/build
+web/node_modules

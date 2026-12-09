@@ -1,0 +1,25 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.torrserver.sd" android:versionCode="15209" android:versionName="152-offline.9">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/>
+  <uses-feature android:name="android.software.leanback" android:required="false"/>
+  <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <application android:label="TorrServer microSD" android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+      android:allowBackup="false" android:extractNativeLibs="true" android:usesCleartextTraffic="true"
+      android:banner="@drawable/launcher_banner" android:icon="@drawable/launcher_icon">
+    <activity android:name=".MainActivity" android:exported="true" android:label="TorrServer microSD"
+        android:banner="@drawable/launcher_banner" android:icon="@drawable/launcher_icon">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <activity android:name=".TorrentInterfaceActivity" android:exported="false"/>
+    <service android:name=".ServerService" android:exported="false"/>
+  </application>
+</manifest>
