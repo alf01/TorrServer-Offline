@@ -1,0 +1,2656 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "description": "Torrent streaming server.",
+        "title": "Swagger Torrserver API",
+        "contact": {},
+        "license": {
+            "name": "GPL 3.0"
+        },
+        "version": "{version.Version}"
+    },
+    "basePath": "/",
+    "paths": {
+        "/cache": {
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Return cache stats.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Return cache stats",
+                "parameters": [
+                    {
+                        "description": "Cache stats request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.cacheReqJS"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Cache stats",
+                        "schema": {
+                            "$ref": "#/definitions/state.CacheState"
+                        }
+                    }
+                }
+            }
+        },
+        "/download/{size}": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Download the test file of given size (for speed testing purpose).",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Generates test file of given size",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Test file size (in MB)",
+                        "name": "size",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    }
+                }
+            }
+        },
+        "/echo": {
+            "get": {
+                "description": "Tests whether server is alive or not",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Tests server status",
+                "responses": {
+                    "200": {
+                        "description": "Server version",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/ffp/status": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Reports whether the ffprobe binary is available. Features that need real\nmedia duration (e.g. saving playback position) are only usable when true.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "ffprobe availability",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.ffprobeStatusResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/ffp/{hash}/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Gather informations using ffprobe.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Gather informations using ffprobe",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent hash",
+                        "name": "hash",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "File index in torrent",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Data returned from ffprobe"
+                    }
+                }
+            }
+        },
+        "/gst/echo": {
+            "get": {
+                "description": "Requires a `-gst` build. Not available in standard binaries.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GStreamer"
+                ],
+                "summary": "GStreamer health check",
+                "responses": {
+                    "200": {
+                        "description": "GStreamer runtime status",
+                        "schema": {
+                            "$ref": "#/definitions/api.gstreamerEchoDocResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/gst/remove": {
+            "get": {
+                "description": "Requires a `-gst` build. Not available in standard binaries.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GStreamer"
+                ],
+                "summary": "Stop GStreamer transcode task",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent infohash",
+                        "name": "hash",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Torrent infohash (alias)",
+                        "name": "id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Task removed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "boolean"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid identifier",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Task not found"
+                    }
+                }
+            }
+        },
+        "/gst/settings": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "On `-gst` builds returns built_in, config and defaults. On standard builds returns built_in: false only.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GStreamer"
+                ],
+                "summary": "Get GStreamer configuration",
+                "responses": {
+                    "200": {
+                        "description": "GStreamer settings",
+                        "schema": {
+                            "$ref": "#/definitions/api.gstreamerSettingsDocResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Available on `-gst` builds only; standard builds return 404.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GStreamer"
+                ],
+                "summary": "Update GStreamer configuration",
+                "parameters": [
+                    {
+                        "description": "GStreamer settings request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.gstreamerSettingsDocRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Update successful",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input data",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Read-only mode",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "GStreamer is not built in",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/gst/{hash}/heartbeat": {
+            "get": {
+                "description": "Requires a `-gst` build. Not available in standard binaries.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GStreamer"
+                ],
+                "summary": "GStreamer task heartbeat",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent infohash",
+                        "name": "hash",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Torrent heartbeat state",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "Task not found"
+                    }
+                }
+            }
+        },
+        "/gst/{hash}/init.mp4": {
+            "get": {
+                "description": "Requires a `-gst` build. Returns the fMP4 init segment for the transcode session.",
+                "produces": [
+                    "video/mp4"
+                ],
+                "tags": [
+                    "GStreamer"
+                ],
+                "summary": "HLS initialization segment",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent infohash",
+                        "name": "hash",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Audio track index",
+                        "name": "audio",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Start offset in seconds",
+                        "name": "seconds",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "video/mp4 init segment",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "404": {
+                        "description": "Task not found"
+                    },
+                    "502": {
+                        "description": "Pipeline error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/gst/{hash}/master.m3u8": {
+            "get": {
+                "description": "Requires a `-gst` build. Returns an HLS VOD master playlist for transcoded playback.",
+                "produces": [
+                    "application/vnd.apple.mpegurl"
+                ],
+                "tags": [
+                    "GStreamer"
+                ],
+                "summary": "HLS master playlist",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent infohash",
+                        "name": "hash",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "File index in torrent",
+                        "name": "index",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "File index (alias)",
+                        "name": "id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "File index (alias)",
+                        "name": "fileID",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Audio track index",
+                        "name": "audio",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Start offset in seconds",
+                        "name": "seconds",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "application/vnd.apple.mpegurl playlist",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "502": {
+                        "description": "Pipeline error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/gst/{hash}/probe": {
+            "get": {
+                "description": "Requires a `-gst` build. Uses gst-discoverer to inspect container and codec information.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GStreamer"
+                ],
+                "summary": "Probe torrent media tracks",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent infohash",
+                        "name": "hash",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "File index in torrent",
+                        "name": "index",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "File index (alias)",
+                        "name": "id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "File index (alias)",
+                        "name": "fileID",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Media probe result",
+                        "schema": {
+                            "$ref": "#/definitions/api.gstreamerProbeInfoDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid source",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "502": {
+                        "description": "Probe failed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "504": {
+                        "description": "Probe timed out",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/gst/{hash}/seg/{segment}": {
+            "get": {
+                "description": "Requires a `-gst` build. Returns an fMP4 media segment for HLS playback.",
+                "produces": [
+                    "video/mp4"
+                ],
+                "tags": [
+                    "GStreamer"
+                ],
+                "summary": "HLS media segment",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent infohash",
+                        "name": "hash",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Segment index (e.g. 0.m4s)",
+                        "name": "segment",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Audio track index",
+                        "name": "audio",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "video/mp4 media segment",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "206": {
+                        "description": "Partial content",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid segment",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Task not found"
+                    },
+                    "502": {
+                        "description": "Pipeline error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/magnets": {
+            "get": {
+                "description": "Get HTML of magnet links.",
+                "produces": [
+                    "text/html"
+                ],
+                "tags": [
+                    "Pages"
+                ],
+                "summary": "Get HTML of magnet links",
+                "responses": {
+                    "200": {
+                        "description": "HTML with Magnet links"
+                    }
+                }
+            }
+        },
+        "/mediabase": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Scheme and host that links handed to external players (VLC, copied links)\nshould use. It differs from the web UI origin when the UI is served over\nTorrServer's self-signed HTTPS certificate, which players reject, and the\nplain HTTP port serves media. In-page playback should keep using the UI origin.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Base URL for external players",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.mediaBaseResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/play/{hash}/{id}": {
+            "get": {
+                "description": "Play given torrent referenced by infohash and file id.",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Play given torrent by infohash",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent infohash",
+                        "name": "hash",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "File index in torrent",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Torrent data"
+                    }
+                }
+            }
+        },
+        "/playlist": {
+            "get": {
+                "description": "Get HTTP link of torrent in M3U list.",
+                "produces": [
+                    "audio/x-mpegurl"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Get HTTP link of torrent in M3U list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent hash",
+                        "name": "hash",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "From last play file",
+                        "name": "fromlast",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    }
+                }
+            }
+        },
+        "/playlistall/all.m3u": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Retrieve all torrents and generates a bundled M3U playlist.",
+                "produces": [
+                    "audio/x-mpegurl"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Get a M3U playlist with all torrents",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    }
+                }
+            }
+        },
+        "/search": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Makes a rutor search.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Makes a rutor search",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Rutor query",
+                        "name": "query",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Rutor torrent search result(s)",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/models.TorrentDetails"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/settings": {
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Allow to get or set server settings.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Get / Set server settings",
+                "parameters": [
+                    {
+                        "description": "Settings request. Available params for action: get, set, def",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.setsReqJS"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Settings JSON or nothing. Depends on what action has been asked.",
+                        "schema": {
+                            "$ref": "#/definitions/settings.BTSets"
+                        }
+                    }
+                }
+            }
+        },
+        "/shutdown": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Gracefully shuts down server after 1 second.",
+                "tags": [
+                    "API"
+                ],
+                "summary": "Shuts down server",
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    }
+                }
+            }
+        },
+        "/ssl/cert": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "The configured certificate (chain) in PEM, e.g. to trust the self-signed one on a device. The private key is never served.",
+                "produces": [
+                    "application/x-x509-ca-cert"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Download the HTTPS certificate",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/ssl/paths": {
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Uses a certificate (chain) and key already on the server, e.g. kept up to date by acme.sh or certbot. The pair must load, match and be currently valid. Renewals of these files are picked up without a restart.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Use HTTPS certificate files by path",
+                "parameters": [
+                    {
+                        "description": "Absolute paths of the certificate and key files",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.sslPathsReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.sslStatus"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/ssl/regenerate": {
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Creates a new self-signed certificate and key for the current local IPs and hostname. Only when the self-signed certificate is in use.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Regenerate the self-signed HTTPS certificate",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.sslStatus"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/ssl/selfsigned": {
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Switches to TorrServer's self-signed certificate (reused, or generated if missing) and deletes an uploaded one. Certificate files given by path are left on disk.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Use the self-signed HTTPS certificate",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.sslStatus"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/ssl/status": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "HTTPS mode, ports and the configured certificate (subject, SANs, issuer, validity, source). Never returns key material.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "HTTPS status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.sslStatus"
+                        }
+                    }
+                }
+            }
+        },
+        "/ssl/upload": {
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Stores a PEM certificate (chain) and its unencrypted private key in \u003cconfig\u003e/ssl/ and uses them. The pair must match and be currently valid. Served without a restart when HTTPS is running.",
+                "consumes": [
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Upload an HTTPS certificate",
+                "parameters": [
+                    {
+                        "type": "file",
+                        "description": "Certificate (chain), PEM",
+                        "name": "cert",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "file",
+                        "description": "Private key, PEM",
+                        "name": "key",
+                        "in": "formData",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.sslStatus"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/stat": {
+            "get": {
+                "description": "Show server and torrents statistics.",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "Pages"
+                ],
+                "summary": "TorrServer Statistics",
+                "responses": {
+                    "200": {
+                        "description": "TorrServer statistics"
+                    }
+                }
+            }
+        },
+        "/storage/settings": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Retrieves the current storage preferences for settings and viewed history",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Get storage configuration settings",
+                "responses": {
+                    "200": {
+                        "description": "Storage preferences",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Updates the storage preferences for settings and viewed history. Requires application restart for changes to take effect.",
+                "consumes": [
+                    "application/json",
+                    "application/x-www-form-urlencoded"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Update storage configuration settings",
+                "parameters": [
+                    {
+                        "description": "Storage preferences to update",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    {
+                        "enum": [
+                            "json",
+                            "bbolt"
+                        ],
+                        "type": "string",
+                        "description": "Settings storage type",
+                        "name": "settings",
+                        "in": "formData"
+                    },
+                    {
+                        "enum": [
+                            "json",
+                            "bbolt"
+                        ],
+                        "type": "string",
+                        "description": "Viewed history storage type",
+                        "name": "viewed",
+                        "in": "formData"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Update successful",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input data",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Read-only mode",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/stream": {
+            "get": {
+                "description": "Multi usage endpoint.",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Multi usage endpoint",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Magnet/hash/link to torrent",
+                        "name": "link",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "File index in torrent",
+                        "name": "index",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Should preload torrent",
+                        "name": "preload",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Get statistics from torrent",
+                        "name": "stat",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Should save torrent",
+                        "name": "save",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Get torrent as M3U playlist",
+                        "name": "m3u",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Get M3U from last played file",
+                        "name": "fromlast",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Start stream torrent",
+                        "name": "play",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Set title of torrent",
+                        "name": "title",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Set poster link of torrent",
+                        "name": "poster",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Set category of torrent, used in web: movie, tv, music, other",
+                        "name": "category",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Data returned according to query"
+                    }
+                }
+            }
+        },
+        "/subs/{hash}/{id}": {
+            "get": {
+                "description": "Without \"track\": list external subtitle tracks found in the torrent for the given video file.\nWith \"track\": return that subtitle file, by default converted to WebVTT.\n\"format\": \"vtt\" (default) or \"original\" (no conversion). \"encoding\": output charset, default utf8.",
+                "produces": [
+                    "application/json",
+                    "text/vtt"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "External subtitles of a video file",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torrent infohash",
+                        "name": "hash",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Video file index in torrent",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Subtitle file index (from the list)",
+                        "name": "track",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "vtt (default) or original",
+                        "name": "format",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Output encoding, default utf8 (also: windows-1251)",
+                        "name": "encoding",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "List of tracks (JSON) or WebVTT"
+                    }
+                }
+            }
+        },
+        "/tmdb/settings": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Get TMDB API configuration",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Get TMDB settings",
+                "responses": {
+                    "200": {
+                        "description": "TMDB settings",
+                        "schema": {
+                            "$ref": "#/definitions/settings.TMDBConfig"
+                        }
+                    }
+                }
+            }
+        },
+        "/torrent/upload": {
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Supports multiple files. Returns array of statuses.",
+                "consumes": [
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Add .torrent files",
+                "parameters": [
+                    {
+                        "type": "file",
+                        "description": "Torrent file(s) to insert",
+                        "name": "file",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Save to DB",
+                        "name": "save",
+                        "in": "formData"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Torrent title (single file only)",
+                        "name": "title",
+                        "in": "formData"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Torrent category",
+                        "name": "category",
+                        "in": "formData"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Torrent poster (single file only)",
+                        "name": "poster",
+                        "in": "formData"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Torrent data",
+                        "name": "data",
+                        "in": "formData"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Torrent statuses",
+                        "schema": {
+                            "type": "if"
+                        }
+                    }
+                }
+            }
+        },
+        "/torrents": {
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Allow to list, add, remove, get, set, drop, wipe torrents on server. The action depends of what has been asked.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Handle torrents informations",
+                "parameters": [
+                    {
+                        "description": "Torrent request. Available params for action: add, get, set, rem, list, drop, wipe. link required for add, hash required for get, set, rem, drop.",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.torrReqJS"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    }
+                }
+            }
+        },
+        "/torznab/search": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Makes a torznab search.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Makes a torznab search",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Torznab query",
+                        "name": "query",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Torznab torrent search result(s)",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/models.TorrentDetails"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/viewed": {
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Allow to set, list or remove viewed torrents from server.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Set / List / Remove viewed torrents",
+                "parameters": [
+                    {
+                        "description": "Viewed torrent request. Available params for action: set, rem, list",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.viewedReqJS"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/settings.Viewed"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/waf": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Returns whitelist/blacklist IP and blocked referer lists stored in settings.json.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Get HTTP WAF lists",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.wafResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Fully replaces whitelist/blacklist IP and blocked referer lists in settings.json and hot-reloads the WAF. All three fields are required; explicit empty strings clear a list.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API"
+                ],
+                "summary": "Update HTTP WAF lists",
+                "parameters": [
+                    {
+                        "description": "Complete WAF configuration",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.wafUpdateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.wafResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "api.cacheReqJS": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "hash": {
+                    "type": "string"
+                }
+            }
+        },
+        "api.ffprobeStatusResponse": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "api.gstreamerComponentDocStatus": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "type": "boolean"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "found": {
+                    "type": "boolean"
+                },
+                "works": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "api.gstreamerEchoDocResponse": {
+            "type": "object",
+            "properties": {
+                "gst_discoverer": {
+                    "$ref": "#/definitions/api.gstreamerComponentDocStatus"
+                },
+                "gstreamer": {
+                    "$ref": "#/definitions/api.gstreamerComponentDocStatus"
+                }
+            }
+        },
+        "api.gstreamerProbeInfoDoc": {
+            "type": "object",
+            "properties": {
+                "Container": {
+                    "type": "string"
+                },
+                "DurationNS": {
+                    "type": "integer"
+                },
+                "FileSize": {
+                    "type": "integer"
+                },
+                "Tracks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/api.gstreamerTrackDoc"
+                    }
+                }
+            }
+        },
+        "api.gstreamerSettingsDocRequest": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "config": {
+                    "type": "object",
+                    "additionalProperties": {}
+                }
+            }
+        },
+        "api.gstreamerSettingsDocResponse": {
+            "type": "object",
+            "properties": {
+                "built_in": {
+                    "type": "boolean"
+                },
+                "config": {},
+                "defaults": {}
+            }
+        },
+        "api.gstreamerTrackDoc": {
+            "type": "object",
+            "properties": {
+                "CapsName": {
+                    "type": "string"
+                },
+                "Channels": {
+                    "type": "integer"
+                },
+                "Codec": {
+                    "type": "string"
+                },
+                "FrameRateDen": {
+                    "type": "integer"
+                },
+                "FrameRateNum": {
+                    "type": "integer"
+                },
+                "Height": {
+                    "type": "integer"
+                },
+                "Index": {
+                    "type": "integer"
+                },
+                "Language": {
+                    "type": "string"
+                },
+                "PadName": {
+                    "type": "string"
+                },
+                "Rate": {
+                    "type": "integer"
+                },
+                "Title": {
+                    "type": "string"
+                },
+                "Type": {
+                    "type": "string"
+                },
+                "Width": {
+                    "type": "integer"
+                }
+            }
+        },
+        "api.mediaBaseResponse": {
+            "type": "object",
+            "properties": {
+                "base": {
+                    "type": "string"
+                }
+            }
+        },
+        "api.setsReqJS": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "sets": {
+                    "$ref": "#/definitions/settings.BTSets"
+                }
+            }
+        },
+        "api.torrReqJS": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "category": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": "string"
+                },
+                "hash": {
+                    "type": "string"
+                },
+                "link": {
+                    "type": "string"
+                },
+                "poster": {
+                    "type": "string"
+                },
+                "save_to_db": {
+                    "type": "boolean"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "api.viewedReqJS": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "file_index": {
+                    "type": "integer"
+                },
+                "hash": {
+                    "type": "string"
+                },
+                "timecode": {
+                    "type": "number"
+                }
+            }
+        },
+        "api.wafResponse": {
+            "type": "object",
+            "properties": {
+                "blacklist": {
+                    "type": "string"
+                },
+                "ip_enabled": {
+                    "type": "boolean"
+                },
+                "read_only": {
+                    "type": "boolean"
+                },
+                "referer_enabled": {
+                    "type": "boolean"
+                },
+                "referers": {
+                    "type": "string"
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/waf.Warning"
+                    }
+                },
+                "whitelist": {
+                    "type": "string"
+                }
+            }
+        },
+        "api.wafUpdateReq": {
+            "type": "object",
+            "required": [
+                "blacklist",
+                "referers",
+                "whitelist"
+            ],
+            "properties": {
+                "blacklist": {
+                    "type": "string"
+                },
+                "referers": {
+                    "type": "string"
+                },
+                "whitelist": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.TorrentDetails": {
+            "type": "object",
+            "properties": {
+                "audioQuality": {
+                    "type": "integer"
+                },
+                "categories": {
+                    "type": "string"
+                },
+                "createDate": {
+                    "type": "string"
+                },
+                "hash": {
+                    "type": "string"
+                },
+                "imdbid": {
+                    "type": "string"
+                },
+                "link": {
+                    "type": "string"
+                },
+                "magnet": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "names": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "peer": {
+                    "type": "integer"
+                },
+                "seed": {
+                    "type": "integer"
+                },
+                "size": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "tracker": {
+                    "type": "string"
+                },
+                "videoQuality": {
+                    "type": "integer"
+                },
+                "year": {
+                    "type": "integer"
+                }
+            }
+        },
+        "settings.BTSets": {
+            "type": "object",
+            "properties": {
+                "cacheSize": {
+                    "description": "Cache",
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "connectionsLimit": {
+                    "type": "integer"
+                },
+                "defaultTrackers": {
+                    "description": "newline-separated announce URLs used as local/fallback list",
+                    "type": "string"
+                },
+                "disableDHT": {
+                    "type": "boolean"
+                },
+                "disablePEX": {
+                    "type": "boolean"
+                },
+                "disableTCP": {
+                    "type": "boolean"
+                },
+                "disableUPNP": {
+                    "type": "boolean"
+                },
+                "disableUTP": {
+                    "type": "boolean"
+                },
+                "disableUpload": {
+                    "type": "boolean"
+                },
+                "downloadRateLimit": {
+                    "description": "in kb, 0 - inf",
+                    "type": "integer"
+                },
+                "enableBonjour": {
+                    "description": "Bonjour/mDNS LAN discovery (_torrserver, _http, _https)",
+                    "type": "boolean"
+                },
+                "enableDLNA": {
+                    "description": "DLNA",
+                    "type": "boolean"
+                },
+                "enableDebug": {
+                    "description": "debug logs",
+                    "type": "boolean"
+                },
+                "enableIPv6": {
+                    "description": "BT Config",
+                    "type": "boolean"
+                },
+                "enableLPD": {
+                    "description": "LPD",
+                    "type": "boolean"
+                },
+                "enableRutorSearch": {
+                    "description": "Rutor",
+                    "type": "boolean"
+                },
+                "enableTorznabSearch": {
+                    "description": "Torznab",
+                    "type": "boolean"
+                },
+                "forceEncrypt": {
+                    "description": "Torrent",
+                    "type": "boolean"
+                },
+                "friendlyName": {
+                    "description": "Shared name for DLNA and Bonjour",
+                    "type": "string"
+                },
+                "lpdipv6": {
+                    "type": "boolean"
+                },
+                "mergeAllM3U": {
+                    "description": "M3U",
+                    "type": "boolean"
+                },
+                "peersListenPort": {
+                    "type": "integer"
+                },
+                "preloadCache": {
+                    "description": "in percent",
+                    "type": "integer"
+                },
+                "readerReadAHead": {
+                    "description": "in percent, 5%-100%, [...S__X__E...] [S-E] not clean",
+                    "type": "integer"
+                },
+                "removeCacheOnDrop": {
+                    "type": "boolean"
+                },
+                "responsiveMode": {
+                    "description": "Reader",
+                    "type": "boolean"
+                },
+                "retrackersMode": {
+                    "description": "0 - don`t add, 1 - add retrackers (def), 2 - remove retrackers 3 - replace retrackers",
+                    "type": "integer"
+                },
+                "showFSActiveTorr": {
+                    "description": "FS",
+                    "type": "boolean"
+                },
+                "sslCert": {
+                    "type": "string"
+                },
+                "sslKey": {
+                    "type": "string"
+                },
+                "sslPort": {
+                    "description": "HTTPS",
+                    "type": "integer"
+                },
+                "storeSettingsInJson": {
+                    "description": "Storage preferences",
+                    "type": "boolean"
+                },
+                "storeViewedInJson": {
+                    "type": "boolean"
+                },
+                "tmdbsettings": {
+                    "description": "TMDB",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/settings.TMDBConfig"
+                        }
+                    ]
+                },
+                "torrentDisconnectTimeout": {
+                    "description": "in seconds",
+                    "type": "integer"
+                },
+                "torrentsSavePath": {
+                    "type": "string"
+                },
+                "torznabUrls": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/settings.TorznabConfig"
+                    }
+                },
+                "trackTimecode": {
+                    "description": "Viewed timecodes",
+                    "type": "boolean"
+                },
+                "trackersListURL": {
+                    "description": "optional custom remote trackers list URL; empty = use built-in mirrors; tried first, then mirrors",
+                    "type": "string"
+                },
+                "uploadRateLimit": {
+                    "description": "in kb, 0 - inf",
+                    "type": "integer"
+                },
+                "useDisk": {
+                    "description": "Disk",
+                    "type": "boolean"
+                }
+            }
+        },
+        "settings.CategoryType": {
+            "type": "string",
+            "enum": [
+                "default",
+                "manual",
+                "all"
+            ],
+            "x-enum-varnames": [
+                "CategoryDefault",
+                "CategoryManual",
+                "CategoryAll"
+            ]
+        },
+        "settings.TMDBConfig": {
+            "type": "object",
+            "properties": {
+                "apikey": {
+                    "description": "TMDB API Key",
+                    "type": "string"
+                },
+                "apiurl": {
+                    "description": "Base API URL (default: https://api.themoviedb.org)",
+                    "type": "string"
+                },
+                "imageURL": {
+                    "description": "Image URL (default: https://image.tmdb.org)",
+                    "type": "string"
+                },
+                "imageURLRu": {
+                    "description": "Image URL for Russian users (default: https://imagetmdb.com)",
+                    "type": "string"
+                }
+            }
+        },
+        "settings.TorznabConfig": {
+            "type": "object",
+            "properties": {
+                "catType": {
+                    "$ref": "#/definitions/settings.CategoryType"
+                },
+                "categories": {
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "settings.Viewed": {
+            "type": "object",
+            "properties": {
+                "file_index": {
+                    "type": "integer"
+                },
+                "hash": {
+                    "type": "string"
+                },
+                "timecode": {
+                    "type": "number"
+                }
+            }
+        },
+        "sslcerts.Info": {
+            "type": "object",
+            "properties": {
+                "cert_file": {
+                    "type": "string"
+                },
+                "dns_names": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "error": {
+                    "type": "string"
+                },
+                "ips": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "issuer": {
+                    "type": "string"
+                },
+                "key_file": {
+                    "type": "string"
+                },
+                "not_after": {
+                    "type": "string"
+                },
+                "not_before": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "subject": {
+                    "type": "string"
+                },
+                "trusted": {
+                    "description": "Trusted reports whether the chain verifies against this system's root CAs.",
+                    "type": "boolean"
+                }
+            }
+        },
+        "state.CacheState": {
+            "type": "object",
+            "properties": {
+                "capacity": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "filled": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "hash": {
+                    "type": "string"
+                },
+                "pieces": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/state.ItemState"
+                    }
+                },
+                "piecesCount": {
+                    "type": "integer"
+                },
+                "piecesLength": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "readers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/state.ReaderState"
+                    }
+                },
+                "torrent": {
+                    "$ref": "#/definitions/state.TorrentStatus"
+                }
+            }
+        },
+        "state.ItemState": {
+            "type": "object",
+            "properties": {
+                "completed": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "length": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "priority": {
+                    "type": "integer"
+                },
+                "size": {
+                    "type": "integer",
+                    "format": "int64"
+                }
+            }
+        },
+        "state.ReaderState": {
+            "type": "object",
+            "properties": {
+                "end": {
+                    "type": "integer"
+                },
+                "reader": {
+                    "type": "integer"
+                },
+                "start": {
+                    "type": "integer"
+                }
+            }
+        },
+        "state.TorrentFileStat": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer"
+                },
+                "length": {
+                    "type": "integer"
+                },
+                "path": {
+                    "type": "string"
+                }
+            }
+        },
+        "state.TorrentStat": {
+            "type": "integer",
+            "enum": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5
+            ],
+            "x-enum-varnames": [
+                "TorrentAdded",
+                "TorrentGettingInfo",
+                "TorrentPreload",
+                "TorrentWorking",
+                "TorrentClosed",
+                "TorrentInDB"
+            ]
+        },
+        "state.TorrentStatus": {
+            "type": "object",
+            "properties": {
+                "active_peers": {
+                    "type": "integer"
+                },
+                "bit_rate": {
+                    "type": "string"
+                },
+                "bytes_read": {
+                    "type": "integer"
+                },
+                "bytes_read_data": {
+                    "type": "integer"
+                },
+                "bytes_read_useful_data": {
+                    "type": "integer"
+                },
+                "bytes_written": {
+                    "type": "integer"
+                },
+                "bytes_written_data": {
+                    "type": "integer"
+                },
+                "category": {
+                    "type": "string"
+                },
+                "chunks_read": {
+                    "type": "integer"
+                },
+                "chunks_read_useful": {
+                    "type": "integer"
+                },
+                "chunks_read_wasted": {
+                    "type": "integer"
+                },
+                "chunks_written": {
+                    "type": "integer"
+                },
+                "connected_seeders": {
+                    "type": "integer"
+                },
+                "data": {
+                    "type": "string"
+                },
+                "download_speed": {
+                    "type": "number"
+                },
+                "duration_seconds": {
+                    "type": "number"
+                },
+                "file_stats": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/state.TorrentFileStat"
+                    }
+                },
+                "half_open_peers": {
+                    "type": "integer"
+                },
+                "hash": {
+                    "type": "string"
+                },
+                "loaded_size": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "pending_peers": {
+                    "type": "integer"
+                },
+                "pieces_dirtied_bad": {
+                    "type": "integer"
+                },
+                "pieces_dirtied_good": {
+                    "type": "integer"
+                },
+                "poster": {
+                    "type": "string"
+                },
+                "preload_size": {
+                    "type": "integer"
+                },
+                "preloaded_bytes": {
+                    "type": "integer"
+                },
+                "stat": {
+                    "$ref": "#/definitions/state.TorrentStat"
+                },
+                "stat_string": {
+                    "type": "string"
+                },
+                "timestamp": {
+                    "type": "integer"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "torrent_size": {
+                    "type": "integer"
+                },
+                "torrs_hash": {
+                    "type": "string"
+                },
+                "total_peers": {
+                    "type": "integer"
+                },
+                "upload_speed": {
+                    "type": "number"
+                }
+            }
+        },
+        "waf.Warning": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "line": {
+                    "type": "integer"
+                },
+                "list": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.sslPathsReq": {
+            "type": "object",
+            "required": [
+                "cert",
+                "key"
+            ],
+            "properties": {
+                "cert": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.sslStatus": {
+            "type": "object",
+            "properties": {
+                "cert": {
+                    "$ref": "#/definitions/sslcerts.Info"
+                },
+                "cert_from_flags": {
+                    "description": "CertFromFlags is true when --sslcert/--sslkey set the paths: they are applied again\non every start, so the certificate can't be changed here.",
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "description": "Enabled is true when TorrServer was started with --ssl. HTTP/HTTPS modes and ports\nare startup flags; the certificate can only be managed here while HTTPS runs.",
+                    "type": "boolean"
+                },
+                "force_https": {
+                    "type": "boolean"
+                },
+                "http_enabled": {
+                    "type": "boolean"
+                },
+                "http_media": {
+                    "type": "boolean"
+                },
+                "http_port": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "read_only": {
+                    "type": "boolean"
+                }
+            }
+        }
+    },
+    "securityDefinitions": {
+        "BasicAuth": {
+            "type": "basic"
+        }
+    },
+    "externalDocs": {
+        "description": "OpenAPI",
+        "url": "https://swagger.io/resources/open-api/"
+    }
+}

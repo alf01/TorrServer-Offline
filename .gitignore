@@ -1,0 +1,12 @@
+/dist/
+/assets/
+/state/
+/offline/
+*.apk
+*.tar.gz
+*.jks
+*.keystore
+*.p12
+*.pfx
+.env
+node_modules/
