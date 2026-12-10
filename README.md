@@ -2,18 +2,18 @@
 
 TorrServer MatriX.152 with persistent offline downloads and playback priority. A file can be played while it is downloading. The verified pieces stay on disk and are reused after a restart.
 
-This is a downstream build of [TorrServer](https://github.com/YouROK/TorrServer) with offline storage work from [ogotalski/TorrServer](https://github.com/ogotalski/TorrServer). The source is based on the integrated MatriX.152 snapshot `20dfdf6b01f0e16b3489740fe2d142f7428aa790`. The tv9 changes cover automatic offline downloads, disk accounting, playback and seek priority, and storage selection on Android. Modified sources and build scripts are distributed under the [GNU GPL v3](LICENSE). See the [original project README](README.upstream.md) for upstream credits.
+This is a downstream build of [TorrServer](https://github.com/YouROK/TorrServer) with offline storage work from [ogotalski/TorrServer](https://github.com/ogotalski/TorrServer). The source is based on the integrated MatriX.152 snapshot `20dfdf6b01f0e16b3489740fe2d142f7428aa790`. The tv9 and tv10 changes cover automatic offline downloads, disk accounting, playback and seek priority, storage selection on Android, and segment storage for memory cards. Modified sources and build scripts are distributed under the [GNU GPL v3](LICENSE). See the [original project README](README.upstream.md) for upstream credits.
 
 ## Android
 
-Download `TorrServer-microSD-MatriX.152-tv9.apk` from the [release](https://github.com/alf01/TorrServer-Offline/releases/tag/tv9). The APK supports Android 8 and newer on ARMv7 and ARM64, including Android TV. It uses port 8090 and can select a writable removable drive. LAN access can be enabled in the app. A tv9 APK with the release certificate can update a previous build signed with the same certificate.
+Download `TorrServer-microSD-MatriX.152-tv10.apk` from the [release](https://github.com/alf01/TorrServer-Offline/releases/tag/tv10). The APK supports Android 8 and newer on ARMv7 and ARM64, including Android TV. It uses port 8090 and can select a writable removable drive. LAN access can be enabled in the app. A tv10 APK with the release certificate updates a previous build signed with the same certificate, keeping its settings and downloads.
 
 ## Docker
 
 Download the `linux-amd64` image archive and `compose.yaml` from the same release. From the directory containing both files, run
 
 ```sh
-docker load -i TorrServer-MatriX.152-tv9-docker-linux-amd64.tar.gz
+docker load -i TorrServer-MatriX.152-tv10-docker-linux-amd64.tar.gz
 docker compose up -d
 ```
 
@@ -53,8 +53,8 @@ From PowerShell, run the playback regression and pause/seek checks in an isolate
 
 ```powershell
 ./checks/playback-e2e.ps1 -Only priority
-./checks/playback-edge.ps1 -Tag matrix152-local.5 -Id tv9-edge -Case edge
-./checks/playback-edge.ps1 -Tag matrix152-local.5 -Id tv9-pause -Case complete-during-pause
+./checks/playback-edge.ps1 -Tag matrix152-local.5 -Id tv10-edge -Case edge
+./checks/playback-edge.ps1 -Tag matrix152-local.5 -Id tv10-pause -Case complete-during-pause
 ./checks/playback-fat.ps1 -Tag matrix152-local.5
 ./checks/compare-stock.ps1 -Tag matrix152-local.5
 ```
