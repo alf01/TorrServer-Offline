@@ -37,6 +37,14 @@ func writeBufferBudget() int64 {
 	return min(max(WriteBufferFunc(), 16<<20), 512<<20)
 }
 
+// playingBufferLimit is the memory allowed while a player waits for pieces: the budget plus as
+// much again, at most 128 MiB more. The extra room only has to take the pieces that were on the
+// way when the player started; a large cache setting does not double.
+func playingBufferLimit() int64 {
+	b := writeBufferBudget()
+	return b + min(b, 128<<20)
+}
+
 type pieceBuf struct {
 	data   []byte
 	have   []bool // per bufBlock
@@ -57,8 +65,14 @@ type writeBuffer struct {
 	kick    chan struct{}
 	done    chan struct{} // closed when the writer has exited
 	stopped bool
+	// nextWrite is when the writer may write again while something plays (see writePauseLocked).
+	nextWrite time.Time
+	// speed is the measured write speed of the disk in bytes per second (moving average), 0 until
+	// the first piece is written.
+	speed    float64
+	draining int // drain calls waiting: they lift the pauses
 	// urgent is the piece range [urgentFirst, urgentEnd) a player waits for. While it is not empty
-	// chunks are taken into memory even over the budget (up to twice it), and those pieces are
+	// chunks are taken into memory even over the budget (up to playingBufferLimit), and those pieces are
 	// spilled to the disk last: a stream never waits for a slow disk.
 	urgentFirst, urgentEnd int
 }
@@ -126,12 +140,12 @@ func (ts *torrentStore) writePiece(idx int, b []byte, off int64) (int, error) {
 			wb.mu.Unlock()
 			return len(b), nil
 		}
-		// While a player waits for pieces, nothing waits for the disk up to twice the budget: a
+		// While a player waits for pieces, nothing waits for the disk up to playingBufferLimit: a
 		// chunk that waits blocks the whole connection it came from, and the pieces of the player
 		// arrive on the same connections (the background download stops requesting meanwhile, so
 		// little more than the pieces already started can come).
 		playing := wb.urgentEnd > wb.urgentFirst
-		if wb.bytes+size <= writeBufferBudget() || wb.bytes == 0 || (playing && wb.bytes+size <= 2*writeBufferBudget()) {
+		if wb.bytes+size <= writeBufferBudget() || wb.bytes == 0 || (playing && wb.bytes+size <= playingBufferLimit()) {
 			wb.bufs[idx] = &pieceBuf{
 				data: make([]byte, size),
 				have: make([]bool, (size+bufBlock-1)/bufBlock),
@@ -310,10 +324,28 @@ func (ts *torrentStore) writerLoop() {
 			<-wb.kick
 			continue
 		}
+		if d := ts.writePauseLocked(); d > 0 {
+			wb.mu.Unlock()
+			select {
+			case <-time.After(min(d, 250*time.Millisecond)):
+			case <-wb.kick:
+			case <-ts.stop:
+			}
+			continue
+		}
 		wb.writing = idx
 		wb.mu.Unlock()
 
+		writeStart := time.Now()
 		err := ts.writeRuns(idx, pb)
+		if err == nil {
+			ts.noteWriteSpeed(len(pb.data), time.Since(writeStart))
+		}
+		if Playing() {
+			wb.mu.Lock()
+			wb.nextWrite = time.Now().Add(time.Duration(float64(len(pb.data)) / playingWriteRate * float64(time.Second)))
+			wb.mu.Unlock()
+		}
 
 		wb.mu.Lock()
 		wb.writing = -1
@@ -359,6 +391,9 @@ func (ts *torrentStore) drain() error {
 	wb := &ts.wb
 	wb.mu.Lock()
 	defer wb.mu.Unlock()
+	wb.draining++
+	defer func() { wb.draining-- }()
+	wb.wake()
 	wb.err = nil
 	for wb.anyQueuedLocked() && !wb.stopped {
 		if wb.err != nil {
@@ -439,4 +474,57 @@ func (s *Storage) SetUrgent(ih metainfo.Hash, first, end int) {
 	ts.wb.urgentFirst, ts.wb.urgentEnd = first, end
 	ts.wb.cond.Broadcast() // a chunk of a piece that just became urgent may be waiting
 	ts.wb.mu.Unlock()
+}
+
+// A memory card serves reads badly while it writes: a stream that starts on data already on the
+// card waited 38 seconds behind the writes of a background download at 7 MB/s. So while
+// something plays the writer leaves a slow disk (see slowDiskSpeed) to the player: nothing is
+// written for streamStartQuiet after a stream starts (or seeks), then at most playingWriteRate.
+// The data waits in memory; halfway to playingBufferLimit it is written regardless, and the
+// background download stops requesting new pieces long before (see runOffline).
+const (
+	streamStartQuiet = 10 * time.Second
+	playingWriteRate = 2 << 20 // bytes per second
+	// slowDiskSpeed: only a disk that takes the pieces slower than this is kept quiet while
+	// something plays. Writes go to the page cache, so a disk that keeps up takes them at memory
+	// speed; a memory card throttles them to its own speed (7 MB/s on the TV box).
+	slowDiskSpeed = 32 << 20
+)
+
+// noteWriteSpeed updates the measured write speed with one piece written in d.
+func (ts *torrentStore) noteWriteSpeed(n int, d time.Duration) {
+	if n < bufBlock*16 {
+		return // too small to tell anything
+	}
+	v := float64(n) / max(d.Seconds(), 1e-6)
+	ts.wb.mu.Lock()
+	if ts.wb.speed == 0 {
+		ts.wb.speed = v
+	} else {
+		ts.wb.speed = 0.8*ts.wb.speed + 0.2*v
+	}
+	ts.wb.mu.Unlock()
+}
+
+// StreamStarted returns when the last stream started; the server binds it.
+var StreamStarted = func() time.Time { return time.Time{} }
+
+// writePauseLocked returns how long the writer should wait before its next write.
+func (ts *torrentStore) writePauseLocked() time.Duration {
+	wb := &ts.wb
+	if wb.stopped || wb.draining > 0 || wb.bytes >= (writeBufferBudget()+playingBufferLimit())/2 {
+		return 0
+	}
+	select {
+	case <-ts.stop:
+		return 0
+	default:
+	}
+	if !Playing() || wb.speed == 0 || wb.speed >= slowDiskSpeed {
+		return 0
+	}
+	if d := streamStartQuiet - time.Since(StreamStarted()); d > 0 {
+		return d
+	}
+	return time.Until(wb.nextWrite)
 }

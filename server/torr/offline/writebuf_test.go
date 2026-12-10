@@ -465,15 +465,101 @@ func TestPlaybackDoesNotWaitForTheDisk(t *testing.T) {
 	if waits(write(31)) {
 		t.Fatal("a piece a player waits for waited for the disk")
 	}
-	// twice the budget is the limit even while playing
+	// playingBufferLimit is the limit even while playing
 	for i := 32; i < 32+14; i++ {
 		if waits(write(i)) {
-			t.Fatalf("piece %d waited below twice the budget", i)
+			t.Fatalf("piece %d waited below the playing limit", i)
 		}
 	}
-	if b := s.torrents[ih].bufferedBytes(); b > 2*writeBufferBudget() {
-		t.Fatalf("%d bytes buffered, over twice the budget", b)
+	if b := s.torrents[ih].bufferedBytes(); b > playingBufferLimit() {
+		t.Fatalf("%d bytes buffered, over the playing limit", b)
 	}
 	s.Discard(ih)
 	_ = impl.Close() // stops the writer and releases anything waiting
+}
+
+// While a stream starts the writer leaves the disk to the player; a flush still gets everything
+// written at once.
+func TestWriterKeepsQuietWhileAStreamStarts(t *testing.T) {
+	oldPlaying, oldStarted := Playing, StreamStarted
+	started := time.Now()
+	Playing = func() bool { return true }
+	StreamStarted = func() time.Time { return started }
+	t.Cleanup(func() { Playing, StreamStarted = oldPlaying, oldStarted })
+
+	const pl = 4 * bufBlock
+	info := bufInfo(pl, 1, pl)
+	s, impl, ih, base := openBuffered(t, info)
+	ts := s.torrents[ih]
+	ts.wb.mu.Lock()
+	ts.wb.speed = 5 << 20 // a memory card
+	ts.wb.mu.Unlock()
+	p := impl.Piece(info.Piece(0))
+	writeChunks(t, p, pieceData(0, pl), []int{0, 1, 2, 3})
+	if err := p.MarkComplete(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	if _, err := os.Stat(Files(base, ih, info)[0].Disk); !os.IsNotExist(err) {
+		t.Fatalf("the writer wrote while a stream was starting: %v", err)
+	}
+	t0 := time.Now()
+	if err := s.Flush(ih); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(t0); d > 3*time.Second {
+		t.Fatalf("a flush waited %v for the quiet period", d)
+	}
+	if got := fileBytes(t, base, ih, info, 0); !bytes.Equal(got, pieceData(0, pl)) {
+		t.Fatal("wrong data after the flush")
+	}
+}
+
+// The cache setting is the budget; the extra room while playing is at most 128 MiB.
+func TestBufferLimits(t *testing.T) {
+	old := WriteBufferFunc
+	t.Cleanup(func() { WriteBufferFunc = old })
+	for _, c := range []struct{ setting, budget, playing int64 }{
+		{1, 16 << 20, 32 << 20},
+		{64 << 20, 64 << 20, 128 << 20},
+		{256 << 20, 256 << 20, 384 << 20},
+		{4 << 30, 512 << 20, 640 << 20},
+	} {
+		WriteBufferFunc = func() int64 { return c.setting }
+		if b, p := writeBufferBudget(), playingBufferLimit(); b != c.budget || p != c.playing {
+			t.Fatalf("cache %d: budget %d playing %d, want %d %d", c.setting, b, p, c.budget, c.playing)
+		}
+	}
+}
+
+// A disk that keeps up is not kept quiet while something plays: the background download goes on.
+func TestFastDiskIsNotKeptQuiet(t *testing.T) {
+	oldPlaying, oldStarted := Playing, StreamStarted
+	started := time.Now()
+	Playing = func() bool { return true }
+	StreamStarted = func() time.Time { return started }
+	t.Cleanup(func() { Playing, StreamStarted = oldPlaying, oldStarted })
+
+	const pl = 4 * bufBlock
+	info := bufInfo(pl, 1, pl)
+	s, impl, ih, base := openBuffered(t, info)
+	ts := s.torrents[ih]
+	ts.wb.mu.Lock()
+	ts.wb.speed = 500 << 20
+	ts.wb.mu.Unlock()
+	p := impl.Piece(info.Piece(0))
+	writeChunks(t, p, pieceData(0, pl), []int{0, 1, 2, 3})
+	if err := p.MarkComplete(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for s.WriteBacklog(ih) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("a fast disk was kept quiet while a stream started")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := fileBytes(t, base, ih, info, 0); !bytes.Equal(got, pieceData(0, pl)) {
+		t.Fatal("wrong data")
+	}
 }

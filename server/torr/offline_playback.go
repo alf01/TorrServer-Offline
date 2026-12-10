@@ -41,13 +41,6 @@ type offlinePlaybackDemand struct {
 	progressAt                  time.Time
 }
 
-// active reports whether something of the torrent is being played.
-func (p *offlinePlayback) active() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.readers) > 0
-}
-
 func (p *offlinePlayback) notify() {
 	select {
 	case p.changed <- struct{}{}:

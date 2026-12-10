@@ -127,3 +127,23 @@ func TestOfflineWindowFitsTheWriteBuffer(t *testing.T) {
 		t.Fatalf("48 MiB of 2 MiB pieces: base=%d, want 24", w.base)
 	}
 }
+
+// A window bounded by the write buffer still jumps as far as the full-size window on a stall:
+// a scarce peer may have only pieces far ahead.
+func TestSmallWindowGrowsLikeTheFullOneOnStall(t *testing.T) {
+	w := newOfflineWindow(48<<20, 1<<20, 288) // base 48, full-size window 128
+	t0 := time.Now()
+	w.progress(0, t0)
+	w.progress(0, t0.Add(offlineWindowStall+time.Second))
+	if w.size != 256 {
+		t.Fatalf("first stall: size=%d, want 256 (twice the full-size window)", w.size)
+	}
+	w.progress(0, t0.Add(2*offlineWindowStall+2*time.Second))
+	if w.size != 288 {
+		t.Fatalf("second stall: size=%d, want the whole torrent", w.size)
+	}
+	w.progress(1, t0.Add(2*offlineWindowStall+3*time.Second))
+	if w.size != 48 {
+		t.Fatalf("after progress: size=%d, want the base 48", w.size)
+	}
+}

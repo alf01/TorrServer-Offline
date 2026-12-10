@@ -354,7 +354,7 @@ func (t *Torrent) streamOffline(fileID int, req *http.Request, resp http.Respons
 	defer offlineBeginUse(t.Hash())()
 	atomic.AddInt32(&activeStreams, 1)
 	defer atomic.AddInt32(&activeStreams, -1)
-	noteStreamActivity()
+	noteStreamStart()
 	defer noteStreamActivity()
 
 	t.prepareStreamResponse(resp, req, fileID, file.Path)
@@ -481,7 +481,7 @@ func (t *Torrent) streamOfflineLive(fileID int, req *http.Request, resp http.Res
 
 	atomic.AddInt32(&activeStreams, 1)
 	defer atomic.AddInt32(&activeStreams, -1)
-	noteStreamActivity()
+	noteStreamStart()
 	defer noteStreamActivity()
 
 	if !t.GotInfo() {
@@ -553,7 +553,11 @@ const (
 
 // offlineWindow limits the pieces that are requested to the first few unverified ones.
 type offlineWindow struct {
-	base, size   int
+	base, size int
+	// wide is the window of offlineWindowBytes: a stalled window grows to at least twice it at once.
+	// The base window is bounded by the write buffer, but a stall means no data arrives, so the
+	// memory does not limit how far the window may look for pieces that a scarce peer has.
+	wide         int
 	total        int
 	prioritized  map[int]bool // true for pieces ahead of playback
 	lastVerified int
@@ -579,7 +583,11 @@ func newOfflineWindow(windowBytes, pieceLen int64, pieces int) *offlineWindow {
 	if base > pieces {
 		base = pieces
 	}
-	return &offlineWindow{base: base, size: base, total: pieces, pieceLen: pieceLen,
+	wide := base
+	if pieceLen > 0 {
+		wide = max(base, int(offlineWindowBytes/pieceLen))
+	}
+	return &offlineWindow{base: base, size: base, wide: wide, total: pieces, pieceLen: pieceLen,
 		prioritized: make(map[int]bool), lastProgress: time.Now()}
 }
 
@@ -604,7 +612,7 @@ func (w *offlineWindow) progress(complete int, now time.Time) {
 		w.lastProgress = now
 		w.size = w.base
 	} else if now.Sub(w.lastProgress) > offlineWindowStall && w.size < w.total {
-		w.size *= 2
+		w.size = max(w.size*2, 2*w.wide)
 		if w.size > w.total {
 			w.size = w.total
 		}
@@ -698,15 +706,15 @@ func (t *Torrent) runOffline(autoAdded bool) {
 	playback := t.offPlayback
 	win := newOfflineWindow(offlineWindowLimit(), gt.Info().PieceLength, gt.Info().NumPieces())
 	yielded := false
-	// throttled: a stream plays while the disk cannot keep up with the download (a slow memory
-	// card). The background download then waits, only the playback lead is fetched: the disk is
+	// throttled: a stream plays (of any torrent: they share the disk) while the disk cannot keep
+	// up with the download (a slow memory card). The background download then waits, only the playback lead is fetched: the disk is
 	// what the player reads from, and stock TorrServer does not write to it at all.
 	throttled := false
 	var lastAhead offlinePieceRange
 	updateWindow := func(tick bool) {
 		backlog := t.offStore.WriteBacklog(hash)
 		wasThrottled := throttled
-		throttled = playback.active() && (backlog > offline.WriteBufferBudget()/8 || (throttled && backlog > 0))
+		throttled = offline.Playing() && (backlog > offline.WriteBufferBudget()/8 || (throttled && backlog > 0))
 		if throttled != wasThrottled {
 			if throttled {
 				log.TLogln("offline: a stream plays and the disk is behind, background download waits", hash.HexString())

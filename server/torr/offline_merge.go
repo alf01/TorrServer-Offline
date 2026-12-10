@@ -26,6 +26,7 @@ import (
 
 func init() {
 	offline.Playing = func() bool { return atomic.LoadInt32(&activeStreams) > 0 }
+	offline.StreamStarted = func() time.Time { return time.Unix(0, lastStreamStart.Load()) }
 	offline.ModeFunc = func() offline.Mode {
 		if b := sets.BTsets; b != nil && b.OfflineStorageMode == sets.OfflineStorageSegments {
 			return offline.ModeSegments
@@ -52,6 +53,8 @@ var (
 	offlineMergeKick = make(chan struct{}, 1)
 	// lastStreamActivity is the unix time (ns) a stream was last seen running.
 	lastStreamActivity atomic.Int64
+	// lastStreamStart is the unix time (ns) the last stream request started.
+	lastStreamStart atomic.Int64
 	// lastDownloadActivity is the unix time (ns) an offline download last received data.
 	lastDownloadActivity atomic.Int64
 	// offlineSegmented caches the bytes a torrent keeps in segments, for the status of torrents
@@ -61,6 +64,13 @@ var (
 )
 
 func noteStreamActivity() { lastStreamActivity.Store(time.Now().UnixNano()) }
+
+// noteStreamStart marks a new stream request (a start or a seek): the write buffer keeps the
+// disk quiet for a while so that the player gets its data from it fast.
+func noteStreamStart() {
+	lastStreamStart.Store(time.Now().UnixNano())
+	noteStreamActivity()
+}
 
 func noteDownloadActivity() { lastDownloadActivity.Store(time.Now().UnixNano()) }
 

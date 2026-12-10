@@ -161,12 +161,25 @@ async function play(name, hash, index, offset, controller) {
     return await request("/stream/"+name+"?link="+hash.toString("hex")+"&index="+index+"&play", {
         headers:{Range:"bytes="+offset+"-"}, signal:controller.signal});
 }
-// reads `wanted` bytes, checks them, returns the time to the first byte and the longest gap
+// reads `wanted` bytes, checks them, returns the time to the first byte and the longest gap.
+// A stream is read in parts: what a network read brings beyond `wanted` is kept on the reader
+// for the next part (dropping it shifted the next part and made the check fail at random).
 async function timedRead(reader, startPiece, wanted, t0) {
     let count=0, first=null, last=performance.now(), maxGap=0;
     while (count<wanted) {
-        const {done,value}=await reader.read();
-        assert.ok(!done,"media ended too early");
+        let value;
+        if (reader.left) {
+            value=reader.left;
+            reader.left=null;
+        } else {
+            const r=await reader.read();
+            assert.ok(!r.done,"media ended too early");
+            value=r.value;
+        }
+        if (value.length>wanted-count) {
+            reader.left=value.subarray(wanted-count);
+            value=value.subarray(0,wanted-count);
+        }
         const now=performance.now();
         if (first===null) first=now-t0; else maxGap=Math.max(maxGap, now-last);
         last=now;
