@@ -383,7 +383,13 @@
     "ViewedStorageHint": "Choose where to store viewed history",
     "OfflineAutoDownload": "Automatically download new torrents",
     "OfflineAutoDownloadHint": "Downloads new torrents as they are saved to the TorrServer list.",
-    "WatchOfflineMode": "Watch Offline Mode"
+    "WatchOfflineMode": "Watch Offline Mode",
+    "OfflineStorageMode": "How to store downloads",
+    "OfflineStorageFiles": "Ordinary files (recommended)",
+    "OfflineStorageFilesHint": "A finished download is a normal file (.mkv, .mp4, subtitles…) that can be copied or opened in another player. Parts downloaded out of order (for example when you start watching in the middle) are kept as 16 MB pieces for a while and moved into the file later, while nothing is playing. A bit more is written to the disk.",
+    "OfflineStorageSegments": "Pieces only — spares memory cards",
+    "OfflineStorageSegmentsHint": "Everything that is not in a file yet stays in 16 MB pieces, each byte is written once. The data can be played only through TorrServer.",
+    "OfflineStorageModeHint": "You can switch at any time: nothing downloaded is lost, the assembly of the files simply starts or stops."
   },
   "Size": "Size",
   "SpecialThanks": "Special Thanks",
@@ -489,5 +495,6 @@
     "Warnings": "Parse warnings:",
     "Whitelist": "IP whitelist",
     "WhitelistHint": "Leave empty to disable whitelist. Example: local:127.0.0.1 or 10.0.0.0/8"
-  }
+  },
+  "OfflineSegmented": "Not yet moved into the files: {{size}}. This happens in the background when nothing is playing."
 }

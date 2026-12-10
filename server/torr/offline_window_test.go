@@ -69,3 +69,26 @@ func TestOfflineWindowProgress(t *testing.T) {
 		t.Fatalf("progress after stall: size=%d lastVerified=%d, want size %d and 12", w.size, w.lastVerified, w.base)
 	}
 }
+
+// Peers that keep delivering data hold the window: only a swarm that delivers nothing widens it
+// (it used to grow to the whole torrent whenever the writes to the disk stalled).
+func TestOfflineWindowDoesNotGrowWhileDataArrives(t *testing.T) {
+	w := newOfflineWindow(1<<20, 1000)
+	t0 := time.Now()
+	w.progress(10, t0)
+	for i := 1; i <= 10; i++ {
+		now := t0.Add(time.Duration(i) * offlineWindowStall)
+		w.received(int64(i)<<20, now) // one piece worth of data per stall period
+		w.progress(10, now)
+	}
+	if w.size != w.base {
+		t.Fatalf("window grew to %d while data kept arriving, want %d", w.size, w.base)
+	}
+	// nothing arrives any more: the scarce swarm case widens as before
+	stall := t0.Add(10*offlineWindowStall + offlineWindowStall + time.Second)
+	w.received(10<<20, stall)
+	w.progress(10, stall)
+	if w.size != 2*w.base {
+		t.Fatalf("stalled swarm: size %d, want %d", w.size, 2*w.base)
+	}
+}

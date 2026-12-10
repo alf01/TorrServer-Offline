@@ -1,6 +1,18 @@
 import { useEffect, useState } from 'react'
 import axios from 'axios'
-import { Box, FormControlLabel, FormGroup, FormHelperText, InputAdornment, Switch } from '@material-ui/core'
+import {
+  Box,
+  FormControl,
+  FormControlLabel,
+  FormGroup,
+  FormHelperText,
+  FormLabel,
+  InputAdornment,
+  Radio,
+  RadioGroup,
+  Switch,
+  Typography,
+} from '@material-ui/core'
 import TextField from '@material-ui/core/TextField'
 import { useTranslation } from 'react-i18next'
 import { torrentsHost } from 'utils/Hosts'
@@ -64,7 +76,24 @@ function SizeField({ id, label, hint, bytes, inputForm }) {
 // starts or resumes; they are saved with the main Save button.
 export default function OfflineSettings({ settings, inputForm }) {
   const { t } = useTranslation()
-  const { OfflineSavePath, OfflineMaxSize, OfflineMinFreeSpace, OfflineRotation, OfflineAutoDownload } = settings || {}
+  const { OfflineSavePath, OfflineMaxSize, OfflineMinFreeSpace, OfflineRotation, OfflineAutoDownload, OfflineStorageMode } =
+    settings || {}
+  const storageMode = OfflineStorageMode === 'segments' ? 'segments' : 'files'
+  const storageOption = (value, title, hint) => (
+    <FormControlLabel
+      value={value}
+      control={<Radio color='secondary' />}
+      style={{ alignItems: 'flex-start', marginTop: 8 }}
+      label={
+        <Box pt={1}>
+          <Typography variant='body2'>{title}</Typography>
+          <Typography variant='caption' color='textSecondary'>
+            {hint}
+          </Typography>
+        </Box>
+      }
+    />
+  )
   const [quota, setQuota] = useState(null)
 
   useEffect(() => {
@@ -102,6 +131,23 @@ export default function OfflineSettings({ settings, inputForm }) {
         variant='outlined'
         fullWidth
       />
+
+      <FormControl component='fieldset' margin='normal' fullWidth>
+        <FormLabel component='legend'>{t('SettingsDialog.OfflineStorageMode')}</FormLabel>
+        <RadioGroup
+          name='OfflineStorageMode'
+          value={storageMode}
+          onChange={({ target: { value } }) => inputForm({ target: { type: 'text', id: 'OfflineStorageMode', value } })}
+        >
+          {storageOption('files', t('SettingsDialog.OfflineStorageFiles'), t('SettingsDialog.OfflineStorageFilesHint'))}
+          {storageOption(
+            'segments',
+            t('SettingsDialog.OfflineStorageSegments'),
+            t('SettingsDialog.OfflineStorageSegmentsHint'),
+          )}
+        </RadioGroup>
+        <FormHelperText margin='none'>{t('SettingsDialog.OfflineStorageModeHint')}</FormHelperText>
+      </FormControl>
 
       <SizeField
         id='OfflineMaxSize'

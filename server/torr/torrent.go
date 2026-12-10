@@ -205,7 +205,7 @@ func newTorrent(spec *torrent.TorrentSpec, bt *BTServer, offlineAdd *Torrent) (*
 		// save the metadata and validated poster once the torrent has its info.
 		settings.AddTorrent(&settings.TorrentDB{
 			TorrentSpec: spec,
-			Title: torr.Title, Category: torr.Category, Data: torr.Data,
+			Title:       torr.Title, Category: torr.Category, Data: torr.Data,
 			Timestamp: torr.Timestamp, OfflineState: offlineState, OfflineDir: offlineDir,
 		})
 	}
@@ -595,6 +595,7 @@ func (t *Torrent) Status() *state.TorrentStatus {
 
 	if offState != "" {
 		st.OfflineError = offlineErrorOf(t.Hash())
+		st.OfflineSegmented = offlineSegmentedBytes(t.Hash(), t.offlineBase())
 	}
 
 	if noClient && (offState == state.OfflineReady || offState == state.OfflinePaused) {

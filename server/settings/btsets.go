@@ -52,6 +52,10 @@ type BTSets struct {
 	OfflineMaxSize      int64 // max total size of all offline torrents, bytes
 	OfflineMinFreeSpace int64 // free space (bytes) that must stay on the offline disk
 	OfflineRotation     bool  // free the space by removing the least recently used ready offline copies
+	// How a download that does not arrive in file order is stored (see
+	// server/torr/offline/disklayout.go): OfflineStorageFiles (default, also "") assembles
+	// ordinary files, OfflineStorageSegments keeps such parts as segments, writing every byte once.
+	OfflineStorageMode string
 
 	// Torrent
 	ForceEncrypt             bool
@@ -147,6 +151,12 @@ wss://tracker.openwebtorrent.com`
 
 var BTsets *BTSets
 
+// Values of BTSets.OfflineStorageMode.
+const (
+	OfflineStorageFiles    = "files"
+	OfflineStorageSegments = "segments"
+)
+
 func SetBTSets(sets *BTSets) {
 	if ReadOnly {
 		return
@@ -167,6 +177,9 @@ func SetBTSets(sets *BTSets) {
 	}
 	if sets.OfflineMinFreeSpace < 0 {
 		sets.OfflineMinFreeSpace = 0
+	}
+	if sets.OfflineStorageMode != OfflineStorageSegments {
+		sets.OfflineStorageMode = OfflineStorageFiles
 	}
 
 	if sets.ReaderReadAHead < 5 {
@@ -230,6 +243,7 @@ func SetDefaultConfig() {
 	sets.LPDIPv6 = false
 	sets.EnableBonjour = true
 	sets.MergeAllM3U = false
+	sets.OfflineStorageMode = OfflineStorageFiles
 	// Set default TMDB settings
 	sets.TMDBSettings = TMDBConfig{
 		APIKey:     "",
@@ -258,6 +272,10 @@ func loadBTSets() {
 			BTsets = loaded
 			if BTsets.ReaderReadAHead < 5 {
 				BTsets.ReaderReadAHead = 5
+			}
+			// configs that predate the setting assemble ordinary files, like before
+			if BTsets.OfflineStorageMode != OfflineStorageSegments {
+				BTsets.OfflineStorageMode = OfflineStorageFiles
 			}
 			// Set default TMDB settings if missing (for existing configs)
 			if BTsets.TMDBSettings.APIURL == "" {

@@ -5,6 +5,7 @@ import { CopyToClipboard } from 'react-copy-to-clipboard'
 import { Button, Dialog, DialogActions, DialogTitle } from '@material-ui/core'
 import ptt from 'parse-torrent-title'
 import { useTranslation } from 'react-i18next'
+import { humanizeSize } from 'utils/Utils'
 
 import { SmallLabel, MainSectionButtonGroup } from './style'
 import { SectionSubName } from '../style'
@@ -20,6 +21,7 @@ const TorrentFunctions = memo(
     offlineState,
     offlineError,
     offlinePinned,
+    offlineSegmented,
     loadedSize,
     torrentSize,
   }) => {
@@ -118,6 +120,14 @@ const TorrentFunctions = memo(
         )}
         {offline === 'paused' && (
           <SectionSubName mb={10}>{t('OfflinePausedStreamHint', 'While the download is paused, playback streams from the torrent network; the part already saved on disk is used once the download is resumed or finished.')}</SectionSubName>
+        )}
+        {offlineSegmented > 0 && (
+          <SectionSubName mb={10}>
+            {t('OfflineSegmented', {
+              size: humanizeSize(offlineSegmented),
+              defaultValue: 'Not yet moved into the files: {{size}}. This happens in the background when nothing is playing.',
+            })}
+          </SectionSubName>
         )}
         {!!offlineError && <SectionSubName mb={10}>{offlineError}</SectionSubName>}
         <MainSectionButtonGroup>
@@ -242,6 +252,7 @@ const TorrentFunctions = memo(
     prev.setViewedFileList === next.setViewedFileList &&
     prev.offlineState === next.offlineState &&
     prev.offlineError === next.offlineError &&
+    prev.offlineSegmented === next.offlineSegmented &&
     prev.loadedSize === next.loadedSize &&
     prev.torrentSize === next.torrentSize &&
     JSON.stringify(prev.viewedFileList) === JSON.stringify(next.viewedFileList) &&

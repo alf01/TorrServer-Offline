@@ -243,12 +243,14 @@ func (t *Torrent) FileCount() int {
 
 type offlineFile struct {
 	Id     int
+	Index  int // position in the metainfo order (the order of the files on disk)
 	Path   string
 	Disk   string
 	Length int64
 }
 
 type offlineLayout struct {
+	info     *metainfo.Info
 	name     string
 	total    int64
 	pieceLen int64
@@ -280,10 +282,10 @@ func (t *Torrent) offlineLayout() (*offlineLayout, error) {
 		return nil, err
 	}
 	list := offline.Files(t.offlineBase(), hash, info)
-	lay := &offlineLayout{name: info.BestName(), pieceLen: info.PieceLength, pieces: info.NumPieces(),
+	lay := &offlineLayout{info: info, name: info.BestName(), pieceLen: info.PieceLength, pieces: info.NumPieces(),
 		files: make([]offlineFile, 0, len(list))}
-	for _, f := range list {
-		lay.files = append(lay.files, offlineFile{Path: f.Path, Disk: f.Disk, Length: f.Length})
+	for i, f := range list {
+		lay.files = append(lay.files, offlineFile{Index: i, Path: f.Path, Disk: f.Disk, Length: f.Length})
 		lay.total += f.Length
 	}
 	sort.Slice(lay.files, func(i, j int) bool {
@@ -337,7 +339,9 @@ func (t *Torrent) streamOffline(fileID int, req *http.Request, resp http.Respons
 		http.Error(resp, err.Error(), http.StatusForbidden)
 		return err
 	}
-	fh, err := os.Open(file.Disk)
+	// the file may still be partly kept in segments that are being moved into it: the reader
+	// follows them wherever they are at the moment of each read
+	fh, err := offline.OpenFile(t.offlineBase(), t.Hash(), lay.info, file.Index)
 	if err != nil {
 		log.TLogln("offline: cannot open", file.Disk, err)
 		http.Error(resp, "offline file is not available", http.StatusNotFound)
@@ -345,8 +349,13 @@ func (t *Torrent) streamOffline(fileID int, req *http.Request, resp http.Respons
 	}
 	defer fh.Close()
 
-	// the copy is in use: the rotation must not remove it (see offline_quota.go)
+	// the copy is in use: the rotation must not remove it (see offline_quota.go), and
+	// the segments are not moved while a stream reads from the disk
 	defer offlineBeginUse(t.Hash())()
+	atomic.AddInt32(&activeStreams, 1)
+	defer atomic.AddInt32(&activeStreams, -1)
+	noteStreamActivity()
+	defer noteStreamActivity()
 
 	t.prepareStreamResponse(resp, req, fileID, file.Path)
 	http.ServeContent(resp, req, file.Path, time.Unix(t.Timestamp, 0), fh)
@@ -366,7 +375,7 @@ func (t *Torrent) readOfflineFile(fileID int, maxSize int64) ([]byte, error) {
 	if file.Length > maxSize {
 		return nil, fmt.Errorf("file too large: %d bytes (max %d)", file.Length, maxSize)
 	}
-	fh, err := os.Open(file.Disk)
+	fh, err := offline.OpenFile(t.offlineBase(), t.Hash(), lay.info, file.Index)
 	if err != nil {
 		return nil, err
 	}
@@ -472,6 +481,8 @@ func (t *Torrent) streamOfflineLive(fileID int, req *http.Request, resp http.Res
 
 	atomic.AddInt32(&activeStreams, 1)
 	defer atomic.AddInt32(&activeStreams, -1)
+	noteStreamActivity()
+	defer noteStreamActivity()
 
 	if !t.GotInfo() {
 		http.NotFound(resp, req)
@@ -547,6 +558,8 @@ type offlineWindow struct {
 	prioritized  map[int]bool // true for pieces ahead of playback
 	lastVerified int
 	lastProgress time.Time
+	pieceLen     int64
+	lastUseful   int64 // useful payload received when the stall timer was last reset
 }
 
 func newOfflineWindow(pieceLen int64, pieces int) *offlineWindow {
@@ -559,8 +572,19 @@ func newOfflineWindow(pieceLen int64, pieces int) *offlineWindow {
 	if base > pieces {
 		base = pieces
 	}
-	return &offlineWindow{base: base, size: base, total: pieces,
+	return &offlineWindow{base: base, size: base, total: pieces, pieceLen: pieceLen,
 		prioritized: make(map[int]bool), lastProgress: time.Now()}
+}
+
+// received resets the stall timer while the peers keep delivering data. A download that is
+// merely slow to complete its pieces is not a scarce swarm: widening the window then only
+// spreads the requests over the whole torrent (it used to grow to the full torrent within
+// minutes whenever writes to the disk stalled).
+func (w *offlineWindow) received(useful int64, now time.Time) {
+	if useful-w.lastUseful >= max(w.pieceLen, 1) {
+		w.lastUseful = useful
+		w.lastProgress = now
+	}
 }
 
 // progress updates the window size bookkeeping: on any new verified piece the
@@ -586,7 +610,10 @@ func (w *offlineWindow) update(gt *torrent.Torrent, off *offline.Storage, hash m
 	if !ok {
 		return
 	}
-	w.progress(complete, time.Now())
+	now := time.Now()
+	stats := gt.Stats()
+	w.received(stats.BytesReadUsefulData.Int64(), now)
+	w.progress(complete, now)
 
 	want := off.NextIncomplete(hash, w.size)
 	wantSet := make(map[int]bool, len(want))
@@ -773,6 +800,7 @@ func (t *Torrent) finishOffline() bool {
 	clearOfflineError(hash)
 	AddTorrentDB(t) // persists the ready state together with the metadata
 	log.TLogln("offline: ready", hash.HexString(), title)
+	kickOfflineMerge()
 
 	// Leave the BitTorrent network: from now on the data is served from disk.
 	// Closing the torrent also closes its storage, which saves the completion bitmap.
@@ -824,6 +852,30 @@ func closeAndWait(t *Torrent) {
 	}
 }
 
+// discardOfflineStore tells the offline storage of a torrent that its data is about to be
+// deleted, so that closing the torrent does not wait for a flush of that data.
+func discardOfflineStore(hash metainfo.Hash) {
+	if bts == nil {
+		return
+	}
+	bts.mu.RLock()
+	off := bts.offline
+	bts.mu.RUnlock()
+	if off != nil {
+		off.Discard(hash)
+	}
+}
+
+// flushOfflineStore saves the data and the piece state of a download that is about to be
+// closed and kept, before the close: the client closes the storage under its own lock.
+func flushOfflineStore(t *Torrent) {
+	if t != nil && t.offStore != nil {
+		if err := t.offStore.Flush(t.Hash()); err != nil {
+			log.TLogln("offline: cannot flush before closing", t.Hash().HexString(), err)
+		}
+	}
+}
+
 func removeOfflineData(hash metainfo.Hash, dir string) {
 	offlineLayouts.Delete(hash)
 	offlineUses.Delete(hash)
@@ -851,6 +903,7 @@ func restartOfflineDownload(db *Torrent, hash metainfo.Hash) (*Torrent, error) {
 	// closed outside of the transition lock: finishOffline of a concurrently
 	// finishing download needs the lock, and closeAndWait waits for it
 	if live := bts.GetTorrent(hash); live != nil && live.OfflineState() != "" {
+		discardOfflineStore(hash)
 		closeAndWait(live)
 	}
 	unlock := lockOfflineTransition(hash)
@@ -1018,6 +1071,7 @@ func PauseOffline(hashHex string) (*Torrent, error) {
 	}
 	unlock()
 	if live != nil {
+		flushOfflineStore(live)
 		closeAndWait(live) // closing the torrent also saves the verified pieces
 	}
 	log.TLogln("offline: paused", hash.HexString())
@@ -1110,6 +1164,7 @@ func disableOffline(hash metainfo.Hash, unlock func()) (*Torrent, error) {
 	}
 	unlock()
 	if liveIsOffline {
+		discardOfflineStore(hash)
 		closeAndWait(live)
 	}
 	removeOfflineData(hash, dir)
@@ -1124,6 +1179,7 @@ func ResumeOffline() {
 	if bts == nil || !sets.IsDBOpen() {
 		return
 	}
+	startOfflineMerger()
 	for hash, db := range ListTorrentsDB() {
 		if st := db.OfflineState(); st != "" {
 			log.TLogln("offline: resume check", hash.HexString(), "state", st, "dir", db.offlineBase())
@@ -1142,7 +1198,13 @@ func ResumeOffline() {
 				continue
 			}
 			info, err := offline.LoadInfo(db.TorrentSpec.InfoBytes)
-			if err != nil || offline.FilesIntact(db.offlineBase(), hash, info) {
+			if err != nil {
+				continue
+			}
+			if recheckInterruptedOfflineMerge(db, hash, info) {
+				continue
+			}
+			if offline.FilesIntact(db.offlineBase(), hash, info) {
 				continue
 			}
 			if _, err := restartOfflineDownload(db, hash); err != nil {

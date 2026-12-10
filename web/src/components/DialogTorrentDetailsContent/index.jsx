@@ -63,6 +63,7 @@ export default function DialogTorrentDetailsContent({ closeDialog, torrent }) {
     offline_state: offlineState,
     offline_error: offlineError,
     offline_pinned: offlinePinned,
+    offline_segmented: offlineSegmented,
     file_stats: torrentFileList,
   } = torrent
   const isOfflineTorrent = !!offlineState
@@ -218,6 +219,7 @@ export default function DialogTorrentDetailsContent({ closeDialog, torrent }) {
                   offlineState={offlineState}
                   offlineError={offlineError}
                   offlinePinned={offlinePinned}
+                  offlineSegmented={offlineSegmented}
                   loadedSize={loadedSize}
                   torrentSize={torrentSize}
                 />

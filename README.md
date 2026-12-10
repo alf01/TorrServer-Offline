@@ -1,6 +1,6 @@
 # TorrServer Offline
 
-TorrServer MatriX.152 with persistent offline downloads and playback priority. A file can be played while it is downloading. The verified pieces stay in the final file and can be reused after a restart.
+TorrServer MatriX.152 with persistent offline downloads and playback priority. A file can be played while it is downloading. The verified pieces stay on disk and are reused after a restart.
 
 This is a downstream build of [TorrServer](https://github.com/YouROK/TorrServer) with offline storage work from [ogotalski/TorrServer](https://github.com/ogotalski/TorrServer). The source is based on the integrated MatriX.152 snapshot `20dfdf6b01f0e16b3489740fe2d142f7428aa790`. The tv9 changes cover automatic offline downloads, disk accounting, playback and seek priority, and storage selection on Android. Modified sources and build scripts are distributed under the [GNU GPL v3](LICENSE). See the [original project README](README.upstream.md) for upstream credits.
 
@@ -21,12 +21,23 @@ Open [TorrServer on localhost](http://127.0.0.1:8090/). The example binds the we
 
 For LAN playback, bind the interface to the server's LAN address and restrict the host firewall rule to the intended subnet. Configure authentication if the network is shared.
 
+## Offline storage
+
+A finished download consists of ordinary files under `<offline folder>/<infohash>/<torrent name>/`. Data that arrives far ahead of the end of a file, for example when playback starts in the middle of an episode, is kept in 16 MiB segment files under `<infohash>/#segments/` instead. FAT32 and exFAT have no sparse files: a write far behind the end of a file makes the card write zeros up to it, which used to stall the whole download for minutes on Android memory cards.
+
+The setting **How to store downloads** chooses what happens to the segments:
+
+- **Ordinary files** (default) writes data close to the end of a file directly into it, and moves verified segments into their files in the background while nothing is playing. At most one extra segment of free space is needed while a segment is moved.
+- **Pieces only** keeps every part that is not in a file yet as segments. Each byte is written once, which spares memory cards. The data can be played only through the server.
+
+The mode can be changed at any time. A file whose beginning is in place and whose rest is still in segments is a normal state: it is played, checked and resumed like any other. A segment file is removed only after its copy in the file has been fsynced. If the server stops in the middle of a move, the pieces of that segment are verified by hashing on the next start and downloaded again when they do not match. Downloads made by earlier builds are plain files and need no conversion.
+
 ## Build from source
 
 Build the Linux image
 
 ```sh
-docker build --target runtime -t torrserver-offline:matrix152-local.4 .
+docker build --target runtime -t torrserver-offline:matrix152-local.5 .
 ```
 
 Build the unsigned Android APK on an AMD64 Docker host
@@ -42,8 +53,12 @@ From PowerShell, run the playback regression and pause/seek checks in an isolate
 
 ```powershell
 ./checks/playback-e2e.ps1 -Only priority
-./checks/playback-edge.ps1 -Tag matrix152-local.4 -Id tv9-edge -Case edge
-./checks/playback-edge.ps1 -Tag matrix152-local.4 -Id tv9-pause -Case complete-during-pause
+./checks/playback-edge.ps1 -Tag matrix152-local.5 -Id tv9-edge -Case edge
+./checks/playback-edge.ps1 -Tag matrix152-local.5 -Id tv9-pause -Case complete-during-pause
+./checks/playback-fat.ps1 -Tag matrix152-local.5
+./checks/compare-stock.ps1 -Tag matrix152-local.5
 ```
+
+`playback-fat.ps1` runs playback from the middle of an episode on a FAT32 image with throttled synchronous writes, then checks that the finished download consists of ordinary files with the right content. It needs a privileged container to mount the image. `compare-stock.ps1` plays the same scenarios with a paced player against the official MatriX.152 release: start, start in the middle of an episode, few seeds, a seed that leaves for longer than the player buffer, seeks, and watching again after the seeds are gone. It reports the start time and the stalls of each server.
 
 These checks use synthetic torrents and temporary storage. They cover playback from a later episode, seeks, pause and reconnect, and missing pieces. Verify downloaded release assets against `SHA256SUMS`.

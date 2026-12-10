@@ -250,6 +250,7 @@ func RemTorrent(hashHex string) {
 	}
 
 	closedChan := torr.closed
+	discardOfflineStore(hash) // its data is deleted below: do not flush it to the disk first
 
 	// Clear from memory
 	if bts.RemoveTorrent(hash) {
@@ -373,6 +374,7 @@ func SetDefSettings() {
 
 func dropAllTorrent() {
 	for _, torr := range bts.ListTorrents() {
+		flushOfflineStore(torr) // outside the client lock, which the drop holds while closing the storage
 		torr.drop()
 		<-torr.closed
 	}

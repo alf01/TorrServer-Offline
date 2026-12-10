@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.torrserver.sd" android:versionCode="15209" android:versionName="152-offline.9">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.torrserver.sd" android:versionCode="15210" android:versionName="152-offline.10">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/>
   <uses-feature android:name="android.software.leanback" android:required="false"/>
   <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>

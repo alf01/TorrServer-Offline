@@ -1,15 +1,13 @@
 package offline
 
 import (
-	"container/list"
 	"encoding/binary"
-	"errors"
 	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/torrent/metainfo"
@@ -19,13 +17,19 @@ import (
 )
 
 const (
-	maxOpenFiles  = 64
 	flushInterval = 2 * time.Second
+	// flushIntervalPlaying is used while something is played: on FAT an fsync holds the lock of
+	// the file while the card writes its metadata, and the writes of the stream wait for it.
+	// A power loss then costs at most this much downloading, the state is still never ahead of
+	// the data.
+	flushIntervalPlaying = 20 * time.Second
 )
 
-var errClosed = errors.New("offline storage closed")
+// Playing reports whether a stream is being served; the server binds it.
+var Playing = func() bool { return false }
 
-// Storage is a storage.ClientImpl that keeps torrent data as ordinary files.
+// Storage is a storage.ClientImpl that keeps torrent data as ordinary files and segments
+// (see disklayout.go).
 // It is passed to the torrent client per torrent through TorrentSpec.Storage.
 type Storage struct {
 	base string
@@ -188,6 +192,41 @@ func (s *Storage) IncompleteInRange(ih metainfo.Hash, first, end int) []int {
 	return pieces
 }
 
+// Discard marks the open torrent whose data is about to be deleted: its Close does not flush
+// anything to the disk (on a memory card that could take seconds while the client is locked).
+func (s *Storage) Discard(ih metainfo.Hash) {
+	s.mu.Lock()
+	ts := s.torrents[ih]
+	s.mu.Unlock()
+	if ts != nil {
+		ts.discard.Store(true)
+	}
+}
+
+// RangeComplete reports whether every piece that overlaps the torrent bytes
+// [off, off+length) of an open torrent is verified.
+func (s *Storage) RangeComplete(ih metainfo.Hash, off, length int64) bool {
+	s.mu.Lock()
+	ts := s.torrents[ih]
+	s.mu.Unlock()
+	if ts == nil || length <= 0 || ts.pieceLen <= 0 {
+		return false
+	}
+	first := int(off / ts.pieceLen)
+	last := int((off + length - 1) / ts.pieceLen)
+	ts.cmu.Lock()
+	defer ts.cmu.Unlock()
+	if first < 0 || last >= len(ts.state) {
+		return false
+	}
+	for i := first; i <= last; i++ {
+		if ts.state[i] != pieceComplete {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Storage) Close() error {
 	s.mu.Lock()
 	list := make([]*torrentStore, 0, len(s.torrents))
@@ -216,40 +255,21 @@ const (
 	pieceNotComplete = 2
 )
 
-// fileHandle is one open file of a torrent. refs counts the users of the
-// handle right now: a pinned handle (refs > 0) is never closed by the
-// eviction and is used for its I/O without holding any lock - os.File.ReadAt
-// and WriteAt take an explicit offset and are safe for concurrent use.
-type fileHandle struct {
-	f    *os.File
-	rw   bool
-	refs int
-	elem *list.Element // position in the LRU list, nil for a non-cached handle
-}
-
 type torrentStore struct {
 	verifiedChanged chan struct{}
-	owner    *Storage
-	hash     metainfo.Hash
-	files    []File
-	pieceLen int64
-	total    int64
+	owner           *Storage
+	hash            metainfo.Hash
+	files           []File
+	pieceLen        int64
+	total           int64
 
-	// hmu guards handles, lru and closed. The handles are acquired and
-	// released under the lock, but used for their I/O without it: reads of
-	// different (and even the same) files run in parallel, which the single
-	// I/O mutex of the first version serialized for the whole torrent
-	// (review remark N-1). The eviction is least-recently-used
-	// (review remark N-2).
-	hmu     sync.Mutex
-	handles map[int]*fileHandle
-	lru     *list.List // front = most recently used, values are file indexes
-	closed  bool
-
-	// smu guards dirtyFiles: the files written to since the last flush. They are
-	// fsynced before the piece state that vouches for their data is saved.
-	smu        sync.Mutex
-	dirtyFiles map[int]struct{}
+	// layout does the I/O: files, segments and the shared handle cache. Reads of different
+	// (and even the same) files run in parallel (review remark N-1), the handle eviction is
+	// least-recently-used (review remark N-2).
+	layout *Layout
+	closed atomic.Bool
+	// discard is set when the data is about to be deleted: closing then skips the flush.
+	discard atomic.Bool
 
 	// cmu guards the completion state.
 	cmu        sync.Mutex
@@ -265,15 +285,14 @@ type torrentStore struct {
 func newTorrentStore(owner *Storage, base string, info *metainfo.Info, ih metainfo.Hash) *torrentStore {
 	ts := &torrentStore{
 		verifiedChanged: make(chan struct{}, 1),
-		owner:    owner,
-		hash:     ih,
-		files:    Files(base, ih, info),
-		pieceLen: info.PieceLength,
-		handles:  make(map[int]*fileHandle),
-		lru:      list.New(),
-		state:    make([]uint8, info.NumPieces()),
-		sidecar:  sidecarPath(base, ih),
-		stop:     make(chan struct{}),
+		owner:           owner,
+		hash:            ih,
+		files:           Files(base, ih, info),
+		pieceLen:        info.PieceLength,
+		layout:          OpenLayout(base, ih, info),
+		state:           make([]uint8, info.NumPieces()),
+		sidecar:         sidecarPath(base, ih),
+		stop:            make(chan struct{}),
 	}
 	if n := len(ts.files); n > 0 {
 		ts.total = ts.files[n-1].Offset + ts.files[n-1].Length
@@ -303,35 +322,39 @@ func newTorrentStore(owner *Storage, base string, info *metainfo.Info, ih metain
 	} else {
 		log.TLogln("offline: opened", ih.HexString(), "- no saved state, pieces found on disk are verified by hashing")
 	}
+	ts.distrustInterruptedMerge()
 	go ts.flushLoop()
 	return ts
 }
 
-// anyFileOnDisk reports whether at least one file of the torrent already exists.
-func (ts *torrentStore) anyFileOnDisk() bool {
-	for _, f := range ts.files {
-		if _, err := os.Stat(f.Disk); err == nil {
-			return true
+// distrustInterruptedMerge makes the client verify by hashing the pieces of a segment whose
+// move into its file was interrupted by a crash (see Layout.interruptedMerge).
+func (ts *torrentStore) distrustInterruptedMerge() {
+	pieces := ts.layout.InterruptedMergePieces(ts.pieceLen)
+	if len(pieces) == 0 {
+		return
+	}
+	ts.cmu.Lock()
+	for _, p := range pieces {
+		if p < len(ts.state) && ts.state[p] == pieceComplete {
+			ts.state[p] = pieceUnknown
+			ts.dirty = true
 		}
 	}
-	return false
+	ts.cmu.Unlock()
+	log.TLogln("offline: a segment move was interrupted, verifying", len(pieces), "pieces by hashing", ts.hash.HexString())
+	// the saved state must not vouch for those pieces any more before the note goes away
+	if ts.saveCompletion() == nil {
+		ts.layout.ClearInterruptedMerge()
+	}
 }
 
-// filesIntact reports whether every non-empty file exists with the expected size.
-// It is the torrentStore-side equivalent of FilesIntact (layout.go) and works on
-// the file list computed at open time.
-func (ts *torrentStore) filesIntact() bool {
-	for _, f := range ts.files {
-		if f.Length == 0 {
-			continue
-		}
-		st, err := os.Stat(f.Disk)
-		if err != nil || st.IsDir() || st.Size() != f.Length {
-			return false
-		}
-	}
-	return true
-}
+// anyFileOnDisk reports whether anything of the torrent already exists on disk.
+func (ts *torrentStore) anyFileOnDisk() bool { return ts.layout.anyData() }
+
+// filesIntact reports whether every byte of every file has its place on disk.
+// It is the torrentStore-side equivalent of FilesIntact (layout.go).
+func (ts *torrentStore) filesIntact() bool { return ts.layout.intact() }
 
 func sidecarPath(base string, hash metainfo.Hash) string {
 	return filepath.Join(base, hash.HexString()+".pieces")
@@ -410,6 +433,49 @@ func SidecarProgress(base string, hash metainfo.Hash, pieceLen int64, pieces int
 	return bytes, true
 }
 
+// RecheckInterruptedMerge verifies by hashing the pieces of a segment whose move into its file
+// was interrupted by a crash, for a torrent that is not open (a finished one). Pieces that do not
+// match are marked incomplete in the saved state, so that a download can fetch them again.
+func RecheckInterruptedMerge(base string, hash metainfo.Hash, info *metainfo.Info) ([]int, error) {
+	l := OpenLayout(base, hash, info)
+	defer l.Release()
+	pieces := l.InterruptedMergePieces(info.PieceLength)
+	if len(pieces) == 0 {
+		return nil, nil
+	}
+	bad := l.VerifyPieces(info, pieces)
+	if len(bad) > 0 {
+		if err := markSidecarIncomplete(sidecarPath(base, hash), info.NumPieces(), bad); err != nil {
+			return bad, err
+		}
+	}
+	l.ClearInterruptedMerge()
+	return bad, nil
+}
+
+// markSidecarIncomplete clears the given pieces in a saved state. Without a usable saved state
+// there is nothing to change: the next download verifies every piece on disk by hashing anyway.
+func markSidecarIncomplete(path string, pieces int, bad []int) error {
+	buf, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	bits, ok := parseSidecar(buf, pieces)
+	if !ok {
+		return nil
+	}
+	out := make([]byte, len(sidecarMagic)+pieces+4)
+	copy(out, sidecarMagic)
+	copy(out[len(sidecarMagic):], bits)
+	for _, p := range bad {
+		if p >= 0 && p < pieces {
+			out[len(sidecarMagic)+p] = '0'
+		}
+	}
+	binary.BigEndian.PutUint32(out[len(out)-4:], crc32.ChecksumIEEE(out[:len(out)-4]))
+	return writeSidecar(path, out)
+}
+
 // completeCount returns the number of verified pieces.
 func (ts *torrentStore) completeCount() int {
 	ts.cmu.Lock()
@@ -475,56 +541,6 @@ func writeFileSync(path string, buf []byte) error {
 	return err
 }
 
-// markFileDirty remembers that the file was written to and must be fsynced.
-func (ts *torrentStore) markFileDirty(i int) {
-	ts.smu.Lock()
-	if ts.dirtyFiles == nil {
-		ts.dirtyFiles = make(map[int]struct{})
-	}
-	ts.dirtyFiles[i] = struct{}{}
-	ts.smu.Unlock()
-}
-
-// syncFile fsyncs one file through its own descriptor: fsync works per file,
-// not per descriptor. A file that does not exist (any more) has nothing to flush.
-func syncFile(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	err = f.Sync()
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return err
-}
-
-// syncDirty fsyncs the files written to since the last call. Files that could
-// not be synced stay dirty for the next attempt.
-func (ts *torrentStore) syncDirty() error {
-	ts.smu.Lock()
-	idx := make([]int, 0, len(ts.dirtyFiles))
-	for i := range ts.dirtyFiles {
-		idx = append(idx, i)
-	}
-	ts.dirtyFiles = nil
-	ts.smu.Unlock()
-
-	var firstErr error
-	for _, i := range idx {
-		if err := syncFile(ts.files[i].Disk); err != nil {
-			ts.markFileDirty(i)
-			if firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
-	return firstErr
-}
-
 // saveCompletion saves the piece state. The state must never get ahead of the
 // data: the files written to are fsynced first, and the state is saved only if
 // that worked (otherwise it stays dirty and is retried). Without the fsync a
@@ -549,8 +565,8 @@ func (ts *torrentStore) saveCompletion() error {
 	ts.cmu.Unlock()
 
 	// every piece in buf was written before it was marked complete, so every
-	// file that has data of these pieces is already in the dirty set
-	err := ts.syncDirty()
+	// file and segment that has data of these pieces is already in the dirty set
+	err := ts.layout.syncDirty()
 	if err == nil {
 		err = writeSidecar(ts.sidecar, buf)
 	}
@@ -573,33 +589,40 @@ func (ts *torrentStore) saveCompletion() error {
 func (ts *torrentStore) flushLoop() {
 	t := time.NewTicker(flushInterval)
 	defer t.Stop()
+	last := time.Now()
 	for {
 		select {
 		case <-ts.stop:
 			return
-		case <-t.C:
+		case now := <-t.C:
+			if Playing() && now.Sub(last) < flushIntervalPlaying {
+				continue
+			}
 			ts.saveCompletion()
+			last = now
 		}
 	}
 }
 
 // Close implements storage.TorrentImpl. It is safe to call more than once.
+//
+// The client calls it while holding its own lock, so every torrent waits for it: a flush of
+// the data written since the last one can take seconds on a memory card. Callers that keep the
+// data flush it beforehand (Storage.Flush), callers that delete it mark it with Discard.
 func (ts *torrentStore) Close() error {
 	ts.closeOnce.Do(func() {
 		ts.stopOnce.Do(func() { close(ts.stop) })
-		ts.saveCompletion()
-		ts.saveCompletion() // a failed save leaves the state dirty: one more try
-		log.TLogln("offline: storage closed", ts.hash.HexString(),
-			"- verified pieces:", ts.completeCount(), "of", len(ts.state))
-
-		ts.hmu.Lock()
-		ts.closed = true
-		for k, h := range ts.handles {
-			_ = h.f.Close()
-			delete(ts.handles, k)
+		if ts.discard.Load() {
+			log.TLogln("offline: storage closed without a flush, the data is being deleted", ts.hash.HexString())
+		} else {
+			ts.saveCompletion()
+			ts.saveCompletion() // a failed save leaves the state dirty: one more try
+			log.TLogln("offline: storage closed", ts.hash.HexString(),
+				"- verified pieces:", ts.completeCount(), "of", len(ts.state))
 		}
-		ts.lru.Init()
-		ts.hmu.Unlock()
+
+		ts.closed.Store(true)
+		ts.layout.Release()
 
 		ts.owner.forget(ts)
 	})
@@ -610,182 +633,20 @@ func (ts *torrentStore) Piece(p metainfo.Piece) storage.PieceImpl {
 	return &pieceImpl{ts: ts, idx: p.Index(), off: p.Offset()}
 }
 
-// fileIndex returns the file that contains the byte at pos, or -1.
-func (ts *torrentStore) fileIndex(pos int64) int {
-	i := sort.Search(len(ts.files), func(i int) bool {
-		return ts.files[i].Offset+ts.files[i].Length > pos
-	})
-	if i >= len(ts.files) {
-		return -1
+// readAt and writeAt run through the shared layout. After Close the store reads as empty and
+// refuses writes, whoever else still uses the layout.
+func (ts *torrentStore) readAt(b []byte, global int64) (int, error) {
+	if ts.closed.Load() {
+		return 0, io.EOF
 	}
-	return i
+	return ts.layout.readAt(b, global)
 }
 
-// openFile opens the file of file index i; hmu must be held (it is only called
-// from acquire, which holds it).
-func (ts *torrentStore) openFile(i int, write bool) (*os.File, error) {
-	path := ts.files[i].Disk
-	if write {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return nil, err
-		}
-		return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+func (ts *torrentStore) writeAt(b []byte, global int64) (int, error) {
+	if ts.closed.Load() {
+		return 0, errClosed
 	}
-	return os.Open(path)
-}
-
-// acquire returns the handle of the file i with its refs incremented. When a
-// write is requested and only a read-only handle is cached, it is upgraded
-// (possible only while nobody uses it) or a separate descriptor is opened for
-// this one write - both are positioned I/O, so that is safe. ts.hmu must not
-// be held.
-func (ts *torrentStore) acquire(i int, write bool) (*fileHandle, error) {
-	ts.hmu.Lock()
-	defer ts.hmu.Unlock()
-	if ts.closed {
-		return nil, errClosed
-	}
-	if h := ts.handles[i]; h != nil {
-		if h.rw || !write {
-			h.refs++
-			ts.lru.MoveToFront(h.elem)
-			return h, nil
-		}
-		if h.refs == 0 {
-			// upgrade the cached read-only handle to a writable one
-			_ = h.f.Close()
-			ts.lru.Remove(h.elem)
-			delete(ts.handles, i)
-		} else {
-			// the read-only handle is pinned by concurrent readers: open a
-			// separate descriptor for this write and do not cache it
-			f, err := ts.openFile(i, true)
-			if err != nil {
-				return nil, err
-			}
-			return &fileHandle{f: f, rw: true, refs: 1}, nil
-		}
-	}
-	if len(ts.handles) >= maxOpenFiles {
-		ts.evictLocked()
-	}
-	f, err := ts.openFile(i, write)
-	if err != nil {
-		return nil, err
-	}
-	h := &fileHandle{f: f, rw: write, refs: 1}
-	h.elem = ts.lru.PushFront(i)
-	ts.handles[i] = h
-	return h, nil
-}
-
-// release marks the handle as no longer used by the caller.
-func (ts *torrentStore) release(h *fileHandle) {
-	ts.hmu.Lock()
-	defer ts.hmu.Unlock()
-	h.refs--
-	if h.elem == nil {
-		// A non-cached handle (the separate descriptor opened for a write while
-		// the cached read-only one was pinned) is known to nobody but its user:
-		// neither the eviction nor Close can see it, so the last release must
-		// close it. Without this every such write leaked a file descriptor.
-		if h.refs <= 0 {
-			_ = h.f.Close()
-		}
-		return
-	}
-	if ts.closed {
-		// Close already closed every cached handle: only the bookkeeping is left
-		return
-	}
-	ts.lru.MoveToFront(h.elem)
-}
-
-// evictLocked closes the least recently used unpinned handles until there is
-// room for one more. Pinned handles (refs > 0) are skipped: a handle that is
-// being read from must not be closed underneath its user. The open file limit
-// is therefore soft, bounded by maxOpenFiles plus the number of concurrent
-// users. ts.hmu must be held.
-func (ts *torrentStore) evictLocked() {
-	for len(ts.handles) >= maxOpenFiles {
-		var victim *list.Element
-		for v := ts.lru.Back(); v != nil; v = v.Prev() {
-			if h := ts.handles[v.Value.(int)]; h != nil && h.refs == 0 {
-				victim = v
-				break
-			}
-		}
-		if victim == nil {
-			return // everything is pinned: exceed the limit until they are released
-		}
-		i := victim.Value.(int)
-		_ = ts.handles[i].f.Close()
-		ts.lru.Remove(victim)
-		delete(ts.handles, i)
-	}
-}
-
-func (ts *torrentStore) readAt(b []byte, global int64) (n int, err error) {
-	for n < len(b) {
-		pos := global + int64(n)
-		i := ts.fileIndex(pos)
-		if i < 0 {
-			return n, io.EOF
-		}
-		f := ts.files[i]
-		inFile := pos - f.Offset
-		want := int64(len(b) - n)
-		if rem := f.Length - inFile; want > rem {
-			want = rem
-		}
-		h, e := ts.acquire(i, false)
-		if e != nil {
-			if errors.Is(e, os.ErrNotExist) || errors.Is(e, errClosed) {
-				// a missing file simply means "no data yet"
-				return n, io.EOF
-			}
-			// anything else (too many open files, permissions...) is a real
-			// error and must not be mistaken for missing data
-			return n, e
-		}
-		m, e := h.f.ReadAt(b[n:n+int(want)], inFile)
-		ts.release(h)
-		n += m
-		if e != nil && int64(m) < want {
-			return n, e
-		}
-	}
-	return n, nil
-}
-
-func (ts *torrentStore) writeAt(b []byte, global int64) (n int, err error) {
-	for n < len(b) {
-		pos := global + int64(n)
-		i := ts.fileIndex(pos)
-		if i < 0 {
-			return n, io.ErrShortWrite
-		}
-		f := ts.files[i]
-		inFile := pos - f.Offset
-		want := int64(len(b) - n)
-		if rem := f.Length - inFile; want > rem {
-			want = rem
-		}
-		h, e := ts.acquire(i, true)
-		if e != nil {
-			return n, e
-		}
-		m, e := h.f.WriteAt(b[n:n+int(want)], inFile)
-		ts.release(h)
-		n += m
-		if m > 0 {
-			ts.markFileDirty(i)
-		}
-		if e != nil {
-			return n, e
-		}
-	}
-	return n, nil
+	return ts.layout.writeAt(b, global)
 }
 
 type pieceImpl struct {

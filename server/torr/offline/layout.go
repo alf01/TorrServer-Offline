@@ -1,7 +1,9 @@
 // Package offline implements the on-disk storage used by TorrServer's
 // "offline mode": a torrent is downloaded completely into ordinary files
-// (<base>/<infohash>/<torrent name>/...) and can later be served from them
-// without touching the BitTorrent network.
+// (<base>/<infohash>/<torrent name>/...), with the parts that arrive far out of
+// order kept in segment files until they can be moved into place (see
+// disklayout.go), and can later be served from them without touching the
+// BitTorrent network.
 package offline
 
 import (
@@ -155,30 +157,27 @@ func AllocatedBytes(base string, hash metainfo.Hash, info *metainfo.Info) int64 
 	if info == nil {
 		return 0
 	}
-	var total int64
-	seen := make(map[string]bool)
-	for _, f := range Files(base, hash, info) {
-		if f.Length <= 0 || seen[f.Disk] {
-			continue
-		}
-		seen[f.Disk] = true
-		total += allocatedFileBytes(f.Disk, f.Length)
-	}
-	return total
+	l := OpenLayout(base, hash, info)
+	defer l.Release()
+	return l.allocated()
 }
 
-// FilesIntact reports whether every non-empty file exists with the expected size.
+// FilesIntact reports whether every byte of every file has its place on disk: in the
+// file itself or in a complete segment file.
 func FilesIntact(base string, hash metainfo.Hash, info *metainfo.Info) bool {
-	for _, f := range Files(base, hash, info) {
-		if f.Length == 0 {
-			continue
-		}
-		st, err := os.Stat(f.Disk)
-		if err != nil || st.IsDir() || st.Size() != f.Length {
-			return false
-		}
+	l := OpenLayout(base, hash, info)
+	defer l.Release()
+	return l.intact()
+}
+
+// SegmentedBytes is the size of the data of the torrent still kept in segment files.
+func SegmentedBytes(base string, hash metainfo.Hash, info *metainfo.Info) int64 {
+	if info == nil || !HasSegments(base, hash) {
+		return 0
 	}
-	return true
+	l := OpenLayout(base, hash, info)
+	defer l.Release()
+	return l.SegmentedBytes()
 }
 
 // RemoveData deletes everything stored for the torrent.
@@ -188,6 +187,9 @@ func RemoveData(base string, hash metainfo.Hash) error {
 	}
 	_ = os.Remove(sidecarPath(base, hash))
 	root := TorrentRoot(base, hash)
+	// whoever still reads, writes or moves segments there stops now (on Windows an open
+	// file cannot be removed)
+	closeLayoutRoot(root)
 	if _, err := os.Stat(root); err != nil {
 		return nil
 	}

@@ -1,7 +1,6 @@
 package offline
 
 import (
-	"container/list"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -258,6 +257,8 @@ func lruStore(t *testing.T, count int) (*torrentStore, string) {
 		}
 		files[i] = File{Path: name, Disk: path, Offset: int64(i) * 16, Length: 16}
 	}
+	l := newLayout(base, files)
+	l.refs = 1
 	ts := &torrentStore{
 		owner:    NewStorage(base),
 		hash:     testHash(),
@@ -267,19 +268,14 @@ func lruStore(t *testing.T, count int) (*torrentStore, string) {
 		state:    []uint8{pieceNotComplete},
 		sidecar:  filepath.Join(base, testHash().HexString()+".pieces"),
 		stop:     make(chan struct{}),
-		handles:  make(map[int]*fileHandle),
-		lru:      list.New(),
+		layout:   l,
 	}
 	// Windows cannot delete a directory with open files: close the cached handles before
 	// t.TempDir cleanup (cleanups run last-in-first-out, so this runs first).
 	t.Cleanup(func() {
-		ts.hmu.Lock()
-		for k, h := range ts.handles {
-			_ = h.f.Close()
-			delete(ts.handles, k)
-		}
-		ts.lru.Init()
-		ts.hmu.Unlock()
+		l.mu.Lock()
+		l.closeLocked()
+		l.mu.Unlock()
 	})
 	return ts, base
 }
@@ -296,8 +292,8 @@ func TestLRUEviction(t *testing.T) {
 		if _, err := ts.readAt(buf, int64(i)*16); err != nil {
 			t.Fatalf("read file %d: %v", i, err)
 		}
-		if len(ts.handles) > maxOpenFiles {
-			t.Fatalf("after reading file %d: %d handles cached, limit is %d", i, len(ts.handles), maxOpenFiles)
+		if len(ts.layout.handles) > maxOpenFiles {
+			t.Fatalf("after reading file %d: %d handles cached, limit is %d", i, len(ts.layout.handles), maxOpenFiles)
 		}
 	}
 
@@ -311,32 +307,32 @@ func TestLRUEviction(t *testing.T) {
 	// pinned handles are not evicted: the limit is soft while they are in use
 	hs := make([]*fileHandle, 0, maxOpenFiles+6)
 	for i := 0; i < maxOpenFiles+6; i++ {
-		h, err := ts.acquire(i, false)
+		h, err := ts.layout.acquire(handleKey{i, -1}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		hs = append(hs, h)
 	}
-	if len(ts.handles) != maxOpenFiles+6 {
-		t.Fatalf("pinned handles: %d cached, want %d (the limit must be soft)", len(ts.handles), maxOpenFiles+6)
+	if len(ts.layout.handles) != maxOpenFiles+6 {
+		t.Fatalf("pinned handles: %d cached, want %d (the limit must be soft)", len(ts.layout.handles), maxOpenFiles+6)
 	}
 	for _, h := range hs {
-		ts.release(h)
+		ts.layout.release(h)
 	}
 
 	// everything unpinned again: the next acquire evicts back under the limit
-	h, err := ts.acquire(count-1, false)
+	h, err := ts.layout.acquire(handleKey{count - 1, -1}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts.release(h)
-	if len(ts.handles) > maxOpenFiles {
-		t.Fatalf("after release: %d handles cached, limit is %d", len(ts.handles), maxOpenFiles)
+	ts.layout.release(h)
+	if len(ts.layout.handles) > maxOpenFiles {
+		t.Fatalf("after release: %d handles cached, limit is %d", len(ts.layout.handles), maxOpenFiles)
 	}
 
 	// Close must not deadlock with pinned handles and must close everything
 	for i := 0; i < maxOpenFiles+2; i++ {
-		h, err := ts.acquire(i, false)
+		h, err := ts.layout.acquire(handleKey{i, -1}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -346,9 +342,9 @@ func TestLRUEviction(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range hs {
-		ts.release(h)
+		ts.layout.release(h)
 	}
-	if _, err := ts.acquire(0, false); err == nil {
+	if _, err := ts.layout.acquire(handleKey{0, -1}, false); err == nil {
 		t.Fatal("acquire after Close must fail")
 	}
 }
@@ -359,18 +355,18 @@ func TestLRUEviction(t *testing.T) {
 func TestNonCachedWriteHandleIsClosed(t *testing.T) {
 	ts, _ := lruStore(t, 1)
 
-	ro, err := ts.acquire(0, false) // pinned read-only handle (a reader)
+	ro, err := ts.layout.acquire(handleKey{0, -1}, false) // pinned read-only handle (a reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := ts.acquire(0, true)
+	w, err := ts.layout.acquire(handleKey{0, -1}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if w == ro || w.elem != nil || !w.rw {
 		t.Fatalf("expected a separate non-cached writable handle, got %+v", w)
 	}
-	ts.release(w)
+	ts.layout.release(w)
 	if err := w.f.Close(); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("non-cached handle was not closed on release (descriptor leak): Close() = %v", err)
 	}
@@ -378,32 +374,32 @@ func TestNonCachedWriteHandleIsClosed(t *testing.T) {
 	if _, err := ro.f.ReadAt(make([]byte, 4), 0); err != nil {
 		t.Fatalf("pinned read-only handle must stay usable: %v", err)
 	}
-	ts.release(ro)
+	ts.layout.release(ro)
 
 	// writeAt through the same path must not leak either
-	ro, err = ts.acquire(0, false)
+	ro, err = ts.layout.acquire(handleKey{0, -1}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n, err := ts.writeAt([]byte("XY"), 0); err != nil || n != 2 {
 		t.Fatalf("writeAt: n=%d err=%v", n, err)
 	}
-	ts.release(ro)
+	ts.layout.release(ro)
 
 	// a non-cached handle released after Close is closed as well
-	ro, _ = ts.acquire(0, false)
-	w, err = ts.acquire(0, true)
+	ro, _ = ts.layout.acquire(handleKey{0, -1}, false)
+	w, err = ts.layout.acquire(handleKey{0, -1}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := ts.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ts.release(w)
+	ts.layout.release(w)
 	if err := w.f.Close(); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("non-cached handle released after Close was not closed: %v", err)
 	}
-	ts.release(ro)
+	ts.layout.release(ro)
 }
 
 // TestSaveCompletionSyncsWrittenFiles: the piece state is saved only after the
@@ -413,9 +409,9 @@ func TestSaveCompletionSyncsWrittenFiles(t *testing.T) {
 	if _, err := ts.writeAt([]byte("zz"), 16); err != nil { // second file
 		t.Fatal(err)
 	}
-	ts.smu.Lock()
-	_, marked := ts.dirtyFiles[1]
-	ts.smu.Unlock()
+	ts.layout.dmu.Lock()
+	_, marked := ts.layout.dirty[ts.files[1].Disk]
+	ts.layout.dmu.Unlock()
 	if !marked {
 		t.Fatal("a written file must be remembered for the next fsync")
 	}
@@ -426,9 +422,9 @@ func TestSaveCompletionSyncsWrittenFiles(t *testing.T) {
 	if err := ts.saveCompletion(); err != nil {
 		t.Fatalf("saveCompletion: %v", err)
 	}
-	ts.smu.Lock()
-	left := len(ts.dirtyFiles)
-	ts.smu.Unlock()
+	ts.layout.dmu.Lock()
+	left := len(ts.layout.dirty)
+	ts.layout.dmu.Unlock()
 	if left != 0 {
 		t.Fatalf("%d files still marked dirty after the flush", left)
 	}
@@ -442,7 +438,7 @@ func TestSaveCompletionSyncsWrittenFiles(t *testing.T) {
 // must stay dirty for a retry.
 func TestSaveCompletionDoesNotSaveStateWhenSyncFails(t *testing.T) {
 	ts, _ := lruStore(t, 1)
-	ts.markFileDirty(0)
+	ts.layout.markDirty(ts.files[0].Disk)
 	// a directory in place of the file: it cannot be opened for writing and syncing
 	if err := os.Remove(ts.files[0].Disk); err != nil {
 		t.Fatal(err)
@@ -465,5 +461,38 @@ func TestSaveCompletionDoesNotSaveStateWhenSyncFails(t *testing.T) {
 	ts.cmu.Unlock()
 	if !dirty {
 		t.Fatal("the state must stay dirty for a retry")
+	}
+}
+
+// A torrent whose data is about to be deleted is closed without a flush: the client closes the
+// storage under its own lock, and a flush can take seconds on a memory card.
+func TestDiscardSkipsTheFlushOnClose(t *testing.T) {
+	for _, discard := range []bool{false, true} {
+		base := t.TempDir()
+		ih := testHash()
+		info := &metainfo.Info{Name: "Show", PieceLength: 32768, Pieces: make([]byte, 40),
+			Files: []metainfo.FileInfo{{Path: []string{"movie.mkv"}, Length: 40000}}}
+		s := NewStorage(base)
+		impl, err := s.OpenTorrent(info, ih)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := impl.Piece(info.Piece(0))
+		if _, err := p.WriteAt(make([]byte, 32768), 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.MarkComplete(); err != nil {
+			t.Fatal(err)
+		}
+		if discard {
+			s.Discard(ih)
+		}
+		if err := impl.Close(); err != nil {
+			t.Fatal(err)
+		}
+		_, err = os.Stat(sidecarPath(base, ih))
+		if saved := err == nil; saved == discard {
+			t.Fatalf("discard=%v: piece state saved on close = %v", discard, saved)
+		}
 	}
 }
