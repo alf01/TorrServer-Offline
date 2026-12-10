@@ -562,10 +562,17 @@ type offlineWindow struct {
 	lastUseful   int64 // useful payload received when the stall timer was last reset
 }
 
-func newOfflineWindow(pieceLen int64, pieces int) *offlineWindow {
+// offlineWindowLimit is the window size for the current settings: unfinished pieces are kept in the
+// write buffer (offline/writebuf.go), the window must fit in it with room to spare. Pieces that
+// do not fit are written to the disk chunk by chunk, which a memory card does very slowly.
+func offlineWindowLimit() int64 {
+	return min(int64(offlineWindowBytes), offline.WriteBufferBudget()*3/4)
+}
+
+func newOfflineWindow(windowBytes, pieceLen int64, pieces int) *offlineWindow {
 	base := 8
 	if pieceLen > 0 {
-		if n := int(offlineWindowBytes / pieceLen); n > base {
+		if n := int(windowBytes / pieceLen); n > base {
 			base = n
 		}
 	}
@@ -605,7 +612,20 @@ func (w *offlineWindow) progress(complete int, now time.Time) {
 	}
 }
 
-func (w *offlineWindow) update(gt *torrent.Torrent, off *offline.Storage, hash metainfo.Hash, ahead offlinePieceRange) {
+// keepStartedPieces keeps the pieces that were requested before and are partly downloaded in
+// the new window. Dropping them (when the window shrinks back after growing, or the playback
+// moves) left them unfinished: their chunks stayed in the write buffer until it overflowed and
+// they had to go to the disk chunk by chunk, and the next restart downloaded them again.
+func keepStartedPieces(previous, want map[int]bool, started func(int) bool) {
+	for i := range previous {
+		if _, ok := want[i]; !ok && started(i) {
+			want[i] = false
+		}
+	}
+}
+
+// With background false only the playback lead (and pieces already started) is requested.
+func (w *offlineWindow) update(gt *torrent.Torrent, off *offline.Storage, hash metainfo.Hash, ahead offlinePieceRange, background bool) {
 	complete, _, _, ok := off.Stats(hash)
 	if !ok {
 		return
@@ -615,7 +635,10 @@ func (w *offlineWindow) update(gt *torrent.Torrent, off *offline.Storage, hash m
 	w.received(stats.BytesReadUsefulData.Int64(), now)
 	w.progress(complete, now)
 
-	want := off.NextIncomplete(hash, w.size)
+	var want []int
+	if background {
+		want = off.NextIncomplete(hash, w.size)
+	}
 	wantSet := make(map[int]bool, len(want))
 	for _, i := range want {
 		wantSet[i] = false
@@ -623,6 +646,10 @@ func (w *offlineWindow) update(gt *torrent.Torrent, off *offline.Storage, hash m
 	for _, i := range off.IncompleteInRange(hash, ahead.first, ahead.end) {
 		wantSet[i] = true
 	}
+	keepStartedPieces(w.prioritized, wantSet, func(i int) bool {
+		ps := gt.PieceState(i)
+		return ps.Partial && !ps.Complete
+	})
 	for i, ahead := range wantSet {
 		if previous, ok := w.prioritized[i]; !ok || previous != ahead {
 			priority := torrent.PiecePriorityNormal
@@ -669,10 +696,25 @@ func (t *Torrent) runOffline(autoAdded bool) {
 		"completed", gt.BytesCompleted(), "of", gt.Length())
 	hash := t.Hash()
 	playback := t.offPlayback
-	win := newOfflineWindow(gt.Info().PieceLength, gt.Info().NumPieces())
+	win := newOfflineWindow(offlineWindowLimit(), gt.Info().PieceLength, gt.Info().NumPieces())
 	yielded := false
+	// throttled: a stream plays while the disk cannot keep up with the download (a slow memory
+	// card). The background download then waits, only the playback lead is fetched: the disk is
+	// what the player reads from, and stock TorrServer does not write to it at all.
+	throttled := false
 	var lastAhead offlinePieceRange
 	updateWindow := func(tick bool) {
+		backlog := t.offStore.WriteBacklog(hash)
+		wasThrottled := throttled
+		throttled = playback.active() && (backlog > offline.WriteBufferBudget()/8 || (throttled && backlog > 0))
+		if throttled != wasThrottled {
+			if throttled {
+				log.TLogln("offline: a stream plays and the disk is behind, background download waits", hash.HexString())
+			} else {
+				log.TLogln("offline: background download resumes", hash.HexString())
+			}
+			tick = true
+		}
 		buffering, ahead := playback.priority(yielded, func(first, end int) (int, int64) {
 			piece := t.offStore.FirstIncomplete(hash, first, end)
 			if piece < 0 {
@@ -680,6 +722,7 @@ func (t *Torrent) runOffline(autoAdded bool) {
 			}
 			return piece, gt.PieceBytesMissing(piece)
 		})
+		t.offStore.SetUrgent(hash, ahead.first, ahead.end)
 		changedFocus := ahead != lastAhead && (ahead.first >= lastAhead.end || lastAhead.first >= ahead.end)
 		switch {
 		case buffering && !yielded:
@@ -692,7 +735,7 @@ func (t *Torrent) runOffline(autoAdded bool) {
 				win.size = win.base
 				win.lastProgress = time.Now()
 			}
-			win.update(gt, t.offStore, hash, ahead)
+			win.update(gt, t.offStore, hash, ahead, !throttled)
 			lastAhead = ahead
 		}
 		if buffering != yielded {
@@ -712,6 +755,7 @@ func (t *Torrent) runOffline(autoAdded bool) {
 	}
 
 	lastLog := time.Now()
+	var lastUseful int64
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 
@@ -740,6 +784,10 @@ func (t *Torrent) runOffline(autoAdded bool) {
 		case <-tick.C:
 			if t.OfflineState() != state.OfflineDownloading {
 				return
+			}
+			if useful := gt.Stats().BytesReadUsefulData; useful.Int64() > lastUseful {
+				lastUseful = useful.Int64()
+				noteDownloadActivity() // the segment merge waits for it (offline_merge.go)
 			}
 			updateWindow(true)
 			if time.Since(lastLog) >= 15*time.Second {

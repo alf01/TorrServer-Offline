@@ -260,19 +260,24 @@ func lruStore(t *testing.T, count int) (*torrentStore, string) {
 	l := newLayout(base, files)
 	l.refs = 1
 	ts := &torrentStore{
-		owner:    NewStorage(base),
-		hash:     testHash(),
-		files:    files,
-		pieceLen: 16,
-		total:    int64(count) * 16,
-		state:    []uint8{pieceNotComplete},
-		sidecar:  filepath.Join(base, testHash().HexString()+".pieces"),
-		stop:     make(chan struct{}),
-		layout:   l,
+		owner:     NewStorage(base),
+		hash:      testHash(),
+		files:     files,
+		pieceLen:  16,
+		total:     int64(count) * 16,
+		state:     []uint8{pieceNotComplete},
+		unwritten: make(map[int]bool),
+		sidecar:   filepath.Join(base, testHash().HexString()+".pieces"),
+		stop:      make(chan struct{}),
+		layout:    l,
 	}
+	ts.wb.init()
+	go ts.writerLoop()
 	// Windows cannot delete a directory with open files: close the cached handles before
 	// t.TempDir cleanup (cleanups run last-in-first-out, so this runs first).
 	t.Cleanup(func() {
+		ts.stopOnce.Do(func() { close(ts.stop) })
+		ts.stopWriter(true)
 		l.mu.Lock()
 		l.closeLocked()
 		l.mu.Unlock()

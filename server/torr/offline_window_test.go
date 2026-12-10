@@ -3,28 +3,30 @@ package torr
 import (
 	"testing"
 	"time"
+
+	"server/torr/offline"
 )
 
 func TestNewOfflineWindowSizing(t *testing.T) {
 	// 128 MiB of 1 MiB pieces -> 128 pieces in the window
-	w := newOfflineWindow(1<<20, 1000)
+	w := newOfflineWindow(offlineWindowBytes, 1<<20, 1000)
 	if w.base != 128 || w.size != 128 {
 		t.Fatalf("window of 1MiB pieces: base=%d size=%d, want 128", w.base, w.size)
 	}
 	// fewer pieces than the window: the window is capped by the piece count
-	w = newOfflineWindow(256<<10, 10)
+	w = newOfflineWindow(offlineWindowBytes, 256<<10, 10)
 	if w.base != 10 || w.size != 10 || w.total != 10 {
 		t.Fatalf("small torrent: base=%d size=%d total=%d, want 10", w.base, w.size, w.total)
 	}
 	// no piece length known yet: the minimal window of 8 pieces is used
-	w = newOfflineWindow(0, 50)
+	w = newOfflineWindow(offlineWindowBytes, 0, 50)
 	if w.base != 8 || w.size != 8 {
 		t.Fatalf("unknown piece length: base=%d size=%d, want 8", w.base, w.size)
 	}
 }
 
 func TestOfflineWindowProgress(t *testing.T) {
-	w := newOfflineWindow(1<<20, 1000) // base = 128
+	w := newOfflineWindow(offlineWindowBytes, 1<<20, 1000) // base = 128
 	t0 := time.Now()
 
 	w.progress(10, t0) // the first report establishes the baseline
@@ -73,7 +75,7 @@ func TestOfflineWindowProgress(t *testing.T) {
 // Peers that keep delivering data hold the window: only a swarm that delivers nothing widens it
 // (it used to grow to the whole torrent whenever the writes to the disk stalled).
 func TestOfflineWindowDoesNotGrowWhileDataArrives(t *testing.T) {
-	w := newOfflineWindow(1<<20, 1000)
+	w := newOfflineWindow(offlineWindowBytes, 1<<20, 1000)
 	t0 := time.Now()
 	w.progress(10, t0)
 	for i := 1; i <= 10; i++ {
@@ -90,5 +92,38 @@ func TestOfflineWindowDoesNotGrowWhileDataArrives(t *testing.T) {
 	w.progress(10, stall)
 	if w.size != 2*w.base {
 		t.Fatalf("stalled swarm: size %d, want %d", w.size, 2*w.base)
+	}
+}
+
+// A piece that was started stays in the window until it is done, also when the window shrinks.
+func TestKeepStartedPieces(t *testing.T) {
+	previous := map[int]bool{10: false, 11: false, 12: true, 40: false, 41: false}
+	want := map[int]bool{10: false, 11: false}
+	started := map[int]bool{12: true, 41: true}
+	keepStartedPieces(previous, want, func(i int) bool { return started[i] })
+	if len(want) != 4 {
+		t.Fatalf("window %v", want)
+	}
+	for _, i := range []int{10, 11, 12, 41} {
+		if _, ok := want[i]; !ok {
+			t.Fatalf("piece %d missing from %v", i, want)
+		}
+	}
+	if _, ok := want[40]; ok {
+		t.Fatal("a piece that was not started is dropped")
+	}
+	if want[12] {
+		t.Fatal("a kept piece is not in the playback lead any more: normal priority")
+	}
+}
+
+// The window fits in the write buffer: unfinished pieces stay in memory.
+func TestOfflineWindowFitsTheWriteBuffer(t *testing.T) {
+	if got := offlineWindowLimit(); got > offline.WriteBufferBudget() {
+		t.Fatalf("window of %d bytes does not fit the write buffer of %d", got, offline.WriteBufferBudget())
+	}
+	w := newOfflineWindow(48<<20, 2<<20, 12643)
+	if w.base != 24 {
+		t.Fatalf("48 MiB of 2 MiB pieces: base=%d, want 24", w.base)
 	}
 }

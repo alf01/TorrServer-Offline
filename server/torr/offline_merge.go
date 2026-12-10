@@ -19,9 +19,10 @@ import (
 // One background worker moves the verified segments of downloading and finished offline
 // torrents into their files, one segment at a time, holding the transition lock of the
 // torrent only for that one segment: a pause, a removal or the rotation wait at most for one
-// segment copy. Memory cards serve a stream badly while they are written to, so nothing is
-// moved while any stream runs or for offlineMergeIdle after the last one; a stream that starts
-// in the middle of a copy stops it within one block, the segment stays where it was.
+// segment copy. Memory cards serve a stream and a download badly while they are written to, so
+// nothing is moved while any stream runs or an offline download receives data, nor for
+// offlineMergeIdle after; a stream or data that arrives in the middle of a copy stops it within
+// one block, the segment stays where it was.
 
 func init() {
 	offline.Playing = func() bool { return atomic.LoadInt32(&activeStreams) > 0 }
@@ -30,6 +31,13 @@ func init() {
 			return offline.ModeSegments
 		}
 		return offline.ModeFiles
+	}
+	// Offline torrents do not use the memory cache; its size bounds their write buffer instead.
+	offline.WriteBufferFunc = func() int64 {
+		if b := sets.BTsets; b != nil && b.CacheSize > 0 {
+			return b.CacheSize
+		}
+		return 64 << 20
 	}
 }
 
@@ -44,6 +52,8 @@ var (
 	offlineMergeKick = make(chan struct{}, 1)
 	// lastStreamActivity is the unix time (ns) a stream was last seen running.
 	lastStreamActivity atomic.Int64
+	// lastDownloadActivity is the unix time (ns) an offline download last received data.
+	lastDownloadActivity atomic.Int64
 	// offlineSegmented caches the bytes a torrent keeps in segments, for the status of torrents
 	// whose layout is not open; the worker refreshes it.
 	offlineSegmented sync.Map // metainfo.Hash -> int64
@@ -52,6 +62,8 @@ var (
 
 func noteStreamActivity() { lastStreamActivity.Store(time.Now().UnixNano()) }
 
+func noteDownloadActivity() { lastDownloadActivity.Store(time.Now().UnixNano()) }
+
 // streamsBusy reports whether a stream runs or ran within offlineMergeIdle.
 func streamsBusy() bool {
 	if atomic.LoadInt32(&activeStreams) > 0 {
@@ -59,6 +71,14 @@ func streamsBusy() bool {
 		return true
 	}
 	return time.Since(time.Unix(0, lastStreamActivity.Load())) < offlineMergeIdle
+}
+
+// mergeMustWait reports whether the disk is needed for something the user waits for: a stream,
+// or an offline download that received data within offlineMergeIdle. Moving segments is the
+// least urgent disk work there is (the data reads fine from the segments): on a memory card it
+// used to take the card away from a running download, which then crawled.
+func mergeMustWait() bool {
+	return streamsBusy() || time.Since(time.Unix(0, lastDownloadActivity.Load())) < offlineMergeIdle
 }
 
 func kickOfflineMerge() {
@@ -85,7 +105,7 @@ func offlineMergeLoop() {
 }
 
 func runOfflineMerges() {
-	if bts == nil || !sets.IsDBOpen() || streamsBusy() {
+	if bts == nil || !sets.IsDBOpen() || mergeMustWait() {
 		return
 	}
 	for hash, db := range ListTorrentsDB() {
@@ -116,7 +136,7 @@ func mergeOfflineTorrent(hash metainfo.Hash, dir string, info *metainfo.Info) {
 		offlineSegmented.Store(hash, l.SegmentedBytes())
 		l.Release()
 	}()
-	for offline.ModeFunc() == offline.ModeFiles && !streamsBusy() {
+	for offline.ModeFunc() == offline.ModeFiles && !mergeMustWait() {
 		if free, err := offline.FreeSpace(dir); err == nil && free < offline.SegmentSize+offlineMergeSpare {
 			logMergeError(hash, errors.New("not enough free space to move a segment into its file"))
 			return
@@ -158,7 +178,7 @@ func mergeOneSegment(hash metainfo.Hash, l *offline.Layout) (bool, error) {
 	default:
 		return false, nil
 	}
-	return l.MergeNext(complete, streamsBusy)
+	return l.MergeNext(complete, mergeMustWait)
 }
 
 func logMergeError(hash metainfo.Hash, err error) {

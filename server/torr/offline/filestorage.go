@@ -2,6 +2,7 @@ package offline
 
 import (
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
@@ -23,6 +24,8 @@ const (
 	// A power loss then costs at most this much downloading, the state is still never ahead of
 	// the data.
 	flushIntervalPlaying = 20 * time.Second
+	// flushIntervalMax bounds the interval that grows with slow flushes (see flushLoop).
+	flushIntervalMax = 60 * time.Second
 )
 
 // Playing reports whether a stream is being served; the server binds it.
@@ -103,7 +106,21 @@ func (s *Storage) Flush(ih metainfo.Hash) error {
 	if ts == nil {
 		return nil
 	}
-	return ts.saveCompletion()
+	if err := ts.drain(); err != nil {
+		_ = ts.saveCompletion()
+		return err
+	}
+	if err := ts.saveCompletion(); err != nil {
+		return err
+	}
+	ts.cmu.Lock()
+	pending := len(ts.unwritten)
+	ts.cmu.Unlock()
+	if pending > 0 {
+		// pieces verified while draining (a download that goes on): not all of it is on the disk
+		return fmt.Errorf("%d verified pieces are not on the disk yet", pending)
+	}
+	return nil
 }
 
 // Stats returns the number of verified pieces, the number of pieces and the size of the
@@ -220,7 +237,7 @@ func (s *Storage) RangeComplete(ih metainfo.Hash, off, length int64) bool {
 		return false
 	}
 	for i := first; i <= last; i++ {
-		if ts.state[i] != pieceComplete {
+		if !ts.onDiskLocked(i) {
 			return false
 		}
 	}
@@ -274,12 +291,16 @@ type torrentStore struct {
 	// cmu guards the completion state.
 	cmu        sync.Mutex
 	state      []uint8
+	unwritten  map[int]bool // verified pieces still in the write buffer (complete for the client, not on disk)
 	dirty      bool
 	sidecar    string
 	lastErrLog time.Time
 	stopOnce   sync.Once
 	closeOnce  sync.Once
 	stop       chan struct{}
+
+	// wb holds pieces that are not on the disk yet (writebuf.go).
+	wb writeBuffer
 }
 
 func newTorrentStore(owner *Storage, base string, info *metainfo.Info, ih metainfo.Hash) *torrentStore {
@@ -291,6 +312,7 @@ func newTorrentStore(owner *Storage, base string, info *metainfo.Info, ih metain
 		pieceLen:        info.PieceLength,
 		layout:          OpenLayout(base, ih, info),
 		state:           make([]uint8, info.NumPieces()),
+		unwritten:       make(map[int]bool),
 		sidecar:         sidecarPath(base, ih),
 		stop:            make(chan struct{}),
 	}
@@ -323,6 +345,8 @@ func newTorrentStore(owner *Storage, base string, info *metainfo.Info, ih metain
 		log.TLogln("offline: opened", ih.HexString(), "- no saved state, pieces found on disk are verified by hashing")
 	}
 	ts.distrustInterruptedMerge()
+	ts.wb.init()
+	go ts.writerLoop()
 	go ts.flushLoop()
 	return ts
 }
@@ -554,7 +578,7 @@ func (ts *torrentStore) saveCompletion() error {
 	buf := make([]byte, len(sidecarMagic)+len(ts.state)+4)
 	copy(buf, sidecarMagic)
 	for i, st := range ts.state {
-		if st == pieceComplete {
+		if st == pieceComplete && !ts.unwritten[i] {
 			buf[len(sidecarMagic)+i] = '1'
 		} else {
 			buf[len(sidecarMagic)+i] = '0'
@@ -564,8 +588,9 @@ func (ts *torrentStore) saveCompletion() error {
 	ts.dirty = false
 	ts.cmu.Unlock()
 
-	// every piece in buf was written before it was marked complete, so every
-	// file and segment that has data of these pieces is already in the dirty set
+	// every piece in buf was written before it was marked complete (or, from the write buffer,
+	// before pieceWritten), so every file and segment that has data of these pieces is already
+	// in the dirty set
 	err := ts.layout.syncDirty()
 	if err == nil {
 		err = writeSidecar(ts.sidecar, buf)
@@ -590,16 +615,26 @@ func (ts *torrentStore) flushLoop() {
 	t := time.NewTicker(flushInterval)
 	defer t.Stop()
 	last := time.Now()
+	var took time.Duration
 	for {
 		select {
 		case <-ts.stop:
 			return
 		case now := <-t.C:
-			if Playing() && now.Sub(last) < flushIntervalPlaying {
+			// An fsync on a memory card takes long and stalls the writes meanwhile: the interval
+			// grows with the time the last flush took, so the card spends at most about a tenth of
+			// its time flushing. A power loss costs at most flushIntervalMax of downloading.
+			wait := max(flushInterval, 10*took)
+			if Playing() {
+				wait = max(wait, flushIntervalPlaying)
+			}
+			if now.Sub(last) < min(wait, flushIntervalMax) {
 				continue
 			}
+			start := time.Now()
 			ts.saveCompletion()
-			last = now
+			took = time.Since(start)
+			last = time.Now()
 		}
 	}
 }
@@ -612,6 +647,9 @@ func (ts *torrentStore) flushLoop() {
 func (ts *torrentStore) Close() error {
 	ts.closeOnce.Do(func() {
 		ts.stopOnce.Do(func() { close(ts.stop) })
+		// verified pieces still in memory are written first (callers that keep the data have
+		// drained them already with Flush), unfinished ones are dropped
+		ts.stopWriter(ts.discard.Load())
 		if ts.discard.Load() {
 			log.TLogln("offline: storage closed without a flush, the data is being deleted", ts.hash.HexString())
 		} else {
@@ -655,26 +693,64 @@ type pieceImpl struct {
 	off int64 // offset of the piece inside the torrent data stream
 }
 
-func (p *pieceImpl) ReadAt(b []byte, off int64) (int, error)  { return p.ts.readAt(b, p.off+off) }
-func (p *pieceImpl) WriteAt(b []byte, off int64) (int, error) { return p.ts.writeAt(b, p.off+off) }
+func (p *pieceImpl) ReadAt(b []byte, off int64) (int, error)  { return p.ts.readPiece(p.idx, b, off) }
+func (p *pieceImpl) WriteAt(b []byte, off int64) (int, error) { return p.ts.writePiece(p.idx, b, off) }
 
-func (p *pieceImpl) setState(st uint8) {
+func (p *pieceImpl) setState(st uint8, inMemory bool) {
 	p.ts.cmu.Lock()
-	if p.idx >= 0 && p.idx < len(p.ts.state) && p.ts.state[p.idx] != st {
-		p.ts.state[p.idx] = st
-		p.ts.dirty = true
-		if st == pieceComplete {
-			select {
-			case p.ts.verifiedChanged <- struct{}{}:
-			default:
+	if p.idx >= 0 && p.idx < len(p.ts.state) {
+		if inMemory {
+			p.ts.unwritten[p.idx] = true
+		} else if p.ts.unwritten[p.idx] {
+			delete(p.ts.unwritten, p.idx)
+			p.ts.dirty = true
+		}
+		if p.ts.state[p.idx] != st {
+			p.ts.state[p.idx] = st
+			p.ts.dirty = true
+			if st == pieceComplete {
+				select {
+				case p.ts.verifiedChanged <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}
 	p.ts.cmu.Unlock()
 }
 
-func (p *pieceImpl) MarkComplete() error    { p.setState(pieceComplete); return nil }
-func (p *pieceImpl) MarkNotComplete() error { p.setState(pieceNotComplete); return nil }
+func (p *pieceImpl) MarkComplete() error {
+	// Marked as only in memory before the writer can see it, so that its pieceWritten always
+	// comes after; corrected right away when the piece is not buffered.
+	p.setState(pieceComplete, true)
+	if !p.ts.pieceVerified(p.idx) {
+		p.ts.pieceWritten(p.idx)
+	}
+	return nil
+}
+
+func (p *pieceImpl) MarkNotComplete() error {
+	p.ts.pieceFailed(p.idx)
+	p.setState(pieceNotComplete, false)
+	return nil
+}
+
+// pieceWritten is called by the writer once a verified piece is on the disk: from now on the
+// saved state may vouch for it (after the next fsync).
+func (ts *torrentStore) pieceWritten(idx int) {
+	ts.cmu.Lock()
+	if ts.unwritten[idx] {
+		delete(ts.unwritten, idx)
+		ts.dirty = true
+	}
+	ts.cmu.Unlock()
+}
+
+// onDisk reports whether piece i is verified and its data is in the files (not only in memory).
+// Must be called with cmu held.
+func (ts *torrentStore) onDiskLocked(i int) bool {
+	return ts.state[i] == pieceComplete && !ts.unwritten[i]
+}
 
 func (p *pieceImpl) Completion() storage.Completion {
 	p.ts.cmu.Lock()

@@ -1,4 +1,4 @@
-param([string]$Tag = 'matrix152-local.5', [string]$Id = 'fat', [string]$Wbps = '25000000', [string]$SeedRate = '10')
+param([string]$Tag = 'matrix152-local.6', [string]$Id = 'fat', [string]$Wbps = '25000000', [string]$SeedRate = '10')
 # Playback from the middle of an episode on a FAT32 image with throttled synchronous writes.
 # The server container is privileged: it creates and mounts the image on a loop device of its own.
 $ErrorActionPreference = 'Continue'
