@@ -563,3 +563,61 @@ func TestFastDiskIsNotKeptQuiet(t *testing.T) {
 		t.Fatal("wrong data")
 	}
 }
+
+// A download that fills the memory has to wait for the disk: DiskWaited reports it, so that the
+// download window does not take the full memory for a scarce swarm and widen.
+func TestDiskWaitedWhenTheMemoryIsFull(t *testing.T) {
+	old := WriteBufferFunc
+	WriteBufferFunc = func() int64 { return 1 } // 16 MiB
+	t.Cleanup(func() { WriteBufferFunc = old })
+
+	const pl = 1 << 20
+	const pieces = 24
+	info := bufInfo(pl, pieces, 12*pl, 12*pl)
+	s, impl, ih, _ := openBuffered(t, info)
+	if w := s.DiskWaited(ih); !w.IsZero() {
+		t.Fatalf("fresh store waited for the disk at %v", w)
+	}
+	// pieces that fit in the memory: no waiting
+	for i := 0; i < 8; i++ {
+		writeChunks(t, impl.Piece(info.Piece(i)), pieceData(i, pl), []int{0})
+	}
+	if w := s.DiskWaited(ih); !w.IsZero() {
+		t.Fatalf("waited for the disk with room in the memory at %v", w)
+	}
+	// more started pieces than the memory holds: the emptiest go to the disk
+	before := time.Now()
+	for i := 8; i < pieces; i++ {
+		writeChunks(t, impl.Piece(info.Piece(i)), pieceData(i, pl), []int{0})
+	}
+	if w := s.DiskWaited(ih); w.Before(before) {
+		t.Fatalf("memory overflowed to the disk, DiskWaited = %v, want after %v", w, before)
+	}
+	if w := s.DiskWaited(metainfo.Hash{1}); !w.IsZero() {
+		t.Fatalf("unknown torrent: %v", w)
+	}
+}
+
+// A write that is still running after slowWrite counts as the disk holding the download up.
+func TestDiskWaitedDuringASlowWrite(t *testing.T) {
+	const pl = 1 << 20
+	info := bufInfo(pl, 4, 2*pl, 2*pl)
+	s, _, ih, _ := openBuffered(t, info)
+	ts := s.torrents[ih]
+	ts.wb.mu.Lock()
+	ts.wb.writing = 1
+	ts.wb.writingSince = time.Now().Add(-slowWrite - time.Second)
+	ts.wb.mu.Unlock()
+	if w := s.DiskWaited(ih); time.Since(w) > time.Second {
+		t.Fatalf("slow write in progress: DiskWaited = %v", w)
+	}
+	ts.wb.mu.Lock()
+	ts.wb.writingSince = time.Now()
+	ts.wb.mu.Unlock()
+	if w := s.DiskWaited(ih); !w.IsZero() {
+		t.Fatalf("a write that just started: DiskWaited = %v", w)
+	}
+	ts.wb.mu.Lock()
+	ts.wb.writing = -1
+	ts.wb.mu.Unlock()
+}

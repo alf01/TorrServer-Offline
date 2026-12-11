@@ -34,7 +34,7 @@ RUN --network=none cp -R /go/pkg/mod/github.com/tsynik/torrent@v1.2.34 /src/torr
 RUN --network=none gofmt -w torr/apihelper.go torr/torrent.go torr/offline.go torr/offline_playback.go torr/offline/filestorage.go torr/offline_quota.go torr/offline/layout.go torr/offline/freespace_unix.go torr/offline/freespace_windows.go settings/btsets.go web/api/torrents.go web/api/upload.go web/api/cache.go
 RUN --network=none su -s /bin/sh nobody -c 'GOCACHE=/tmp/gocache /usr/local/go/bin/go test -mod=readonly -tags=nosqlite ./torr/offline ./torr ./settings ./web/api'
 RUN --network=none go build -mod=readonly -trimpath -tags=nosqlite \
-    -ldflags='-s -w -checklinkname=0 -X server/version.Version=MatriX.152-offline.local.6' \
+    -ldflags='-s -w -checklinkname=0 -X server/version.Version=MatriX.152-offline.local.7' \
     -o /torrserver ./cmd
 
 FROM ${ALPINE_IMAGE} AS runtime-files
@@ -67,11 +67,11 @@ RUN --network=none set -eu; \
     mkdir -p /artifacts/lib/arm64-v8a /artifacts/lib/armeabi-v7a; \
     CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$tools/aarch64-linux-android21-clang" \
       go build -mod=readonly -trimpath -tags=nosqlite -buildmode=pie \
-      -ldflags='-s -w -checklinkname=0 -X server/version.Version=MatriX.152-offline.local.6' \
+      -ldflags='-s -w -checklinkname=0 -X server/version.Version=MatriX.152-offline.local.7' \
       -o /artifacts/lib/arm64-v8a/libtorrserver.so ./cmd; \
     CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 CC="$tools/armv7a-linux-androideabi21-clang" \
       go build -mod=readonly -trimpath -tags=nosqlite -buildmode=pie \
-      -ldflags='-s -w -checklinkname=0 -X server/version.Version=MatriX.152-offline.local.6' \
+      -ldflags='-s -w -checklinkname=0 -X server/version.Version=MatriX.152-offline.local.7' \
       -o /artifacts/lib/armeabi-v7a/libtorrserver.so ./cmd; \
     "$tools/llvm-readelf" -h -l /artifacts/lib/arm64-v8a/libtorrserver.so | grep -E 'Machine:|Requesting program interpreter'; \
     "$tools/llvm-readelf" -h -l /artifacts/lib/armeabi-v7a/libtorrserver.so | grep -E 'Machine:|Requesting program interpreter'

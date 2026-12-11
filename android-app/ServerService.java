@@ -24,7 +24,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class ServerService extends Service {
-    static final String VERSION = "MatriX.152-offline.local.6";
+    static final String VERSION = "MatriX.152-offline.local.7";
     static final int PORT = 8090;
     static final String URL = "http://127.0.0.1:" + PORT;
     static volatile boolean online;

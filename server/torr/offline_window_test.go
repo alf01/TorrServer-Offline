@@ -147,3 +147,35 @@ func TestSmallWindowGrowsLikeTheFullOneOnStall(t *testing.T) {
 		t.Fatalf("after progress: size=%d, want the base 48", w.size)
 	}
 }
+
+// While the disk holds the download up the window keeps its size: the pieces stop completing
+// because the memory for them is full, and a wider window would scatter the writes over the card.
+func TestOfflineWindowDoesNotGrowWhileTheDiskIsBehind(t *testing.T) {
+	w := newOfflineWindow(offlineWindowBytes, 1<<20, 1000)
+	t0 := time.Now()
+	w.progress(10, t0)
+	for i := 1; i <= 10; i++ {
+		now := t0.Add(time.Duration(i) * offlineWindowStall)
+		w.diskWaited(now.Add(-time.Second), now) // the disk made the download wait just now
+		w.progress(10, now)
+	}
+	if w.size != w.base {
+		t.Fatalf("window grew to %d while the disk was behind, want %d", w.size, w.base)
+	}
+	// the disk has kept up for a whole stall period and still nothing completes: a scarce swarm
+	last := t0.Add(10 * offlineWindowStall)
+	stall := last.Add(offlineWindowStall + time.Second)
+	w.diskWaited(last.Add(-time.Second), stall)
+	w.progress(10, stall)
+	if w.size <= w.base {
+		t.Fatalf("stalled swarm with an idle disk: size %d, want it widened", w.size)
+	}
+	// never waited at all
+	w = newOfflineWindow(offlineWindowBytes, 1<<20, 1000)
+	w.progress(10, t0)
+	w.diskWaited(time.Time{}, t0.Add(offlineWindowStall+time.Second))
+	w.progress(10, t0.Add(offlineWindowStall+time.Second))
+	if w.size <= w.base {
+		t.Fatalf("no disk wait: size %d, want it widened", w.size)
+	}
+}

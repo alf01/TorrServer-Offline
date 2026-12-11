@@ -75,7 +75,14 @@ type writeBuffer struct {
 	// chunks are taken into memory even over the budget (up to playingBufferLimit), and those pieces are
 	// spilled to the disk last: a stream never waits for a slow disk.
 	urgentFirst, urgentEnd int
+	// diskWait is the last time the download had to wait for the disk: a chunk waited for the
+	// writer or went to the disk itself because the memory was full, or a disk write was slow.
+	// writingSince is when the writer started its current write.
+	diskWait, writingSince time.Time
 }
+
+// slowWrite is a single disk write that counts as the disk holding the download up.
+const slowWrite = 2 * time.Second
 
 func (wb *writeBuffer) init() {
 	wb.cond = sync.NewCond(&wb.mu)
@@ -120,7 +127,7 @@ func (ts *torrentStore) writePiece(idx int, b []byte, off int64) (int, error) {
 			}
 			wb.direct[idx] = true
 			wb.mu.Unlock()
-			return ts.writeAt(b, global)
+			return ts.directWrite(b, global)
 		}
 		if pb := wb.bufs[idx]; pb != nil {
 			if pb.queued {
@@ -156,6 +163,7 @@ func (ts *torrentStore) writePiece(idx int, b []byte, off int64) (int, error) {
 		// Over budget. Verified pieces free their memory once the writer has stored them: wait
 		// for that, the download then simply runs at the speed of the disk. Otherwise the memory
 		// is held by unfinished pieces: put the emptiest one on the disk and write it directly.
+		wb.diskWait = time.Now()
 		if wb.anyQueuedLocked() {
 			wb.cond.Wait()
 			continue
@@ -216,6 +224,19 @@ func (ts *torrentStore) spillLocked(idx int, pb *pieceBuf) {
 	wb.mu.Lock()
 	wb.bytes -= int64(len(pb.data))
 	wb.cond.Broadcast()
+}
+
+// directWrite writes a chunk that is not kept in memory straight to the disk and notes a slow
+// write as the disk holding the download up.
+func (ts *torrentStore) directWrite(b []byte, off int64) (int, error) {
+	start := time.Now()
+	n, err := ts.writeAt(b, off)
+	if time.Since(start) >= slowWrite {
+		ts.wb.mu.Lock()
+		ts.wb.diskWait = time.Now()
+		ts.wb.mu.Unlock()
+	}
+	return n, err
 }
 
 // writeRuns writes the blocks present in pb, coalesced into runs.
@@ -334,6 +355,7 @@ func (ts *torrentStore) writerLoop() {
 			continue
 		}
 		wb.writing = idx
+		wb.writingSince = time.Now()
 		wb.mu.Unlock()
 
 		writeStart := time.Now()
@@ -349,6 +371,9 @@ func (ts *torrentStore) writerLoop() {
 
 		wb.mu.Lock()
 		wb.writing = -1
+		if time.Since(writeStart) >= slowWrite {
+			wb.diskWait = time.Now()
+		}
 		wb.err = err
 		stopping := false
 		select {
@@ -459,6 +484,25 @@ func (s *Storage) WriteBacklog(ih metainfo.Hash) int64 {
 		return 0
 	}
 	return ts.queuedBytes()
+}
+
+// DiskWaited returns the last time the download of an open torrent had to wait for the disk (zero
+// if it never did): the memory was full and chunks waited for the writer or went to the disk
+// directly, or a disk write took slowWrite or longer (also one that is still running).
+func (s *Storage) DiskWaited(ih metainfo.Hash) time.Time {
+	s.mu.Lock()
+	ts := s.torrents[ih]
+	s.mu.Unlock()
+	if ts == nil {
+		return time.Time{}
+	}
+	wb := &ts.wb
+	wb.mu.Lock()
+	defer wb.mu.Unlock()
+	if wb.writing >= 0 && time.Since(wb.writingSince) >= slowWrite {
+		return time.Now()
+	}
+	return wb.diskWait
 }
 
 // SetUrgent tells the store of an open torrent which pieces a player waits for (end exclusive;

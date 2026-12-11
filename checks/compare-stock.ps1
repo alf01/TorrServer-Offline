@@ -1,4 +1,4 @@
-param([string]$Tag = 'matrix152-local.6', [string[]]$Variants = @('stock','ours-off','ours-on','ours-fatrw'), [string]$Only = '')
+param([string]$Tag = 'matrix152-local.7', [string[]]$Variants = @('stock','ours-off','ours-on','ours-fatrw'), [string]$Only = '')
 # Paced playback (1 MiB/s, 2 MiB start buffer, 30 MiB ahead) against the official MatriX.152 release:
 # start, mid-episode start, few seeds, a seed that leaves, seeks, and watching again without seeds.
 # ours-fatrw runs the offline build on a FAT32 image whose flushes are throttled to 10 MB/s.

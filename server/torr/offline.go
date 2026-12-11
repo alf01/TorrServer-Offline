@@ -602,6 +602,18 @@ func (w *offlineWindow) received(useful int64, now time.Time) {
 	}
 }
 
+// diskWaited resets the stall timer while the disk holds the download up (last is when the
+// download last waited for it). Pieces then stop completing because the memory for them is full,
+// not because the peers lack them: a wider window only spreads the pieces over the whole torrent,
+// which on a memory card means scattered writes the card takes at a fraction of its speed. On the
+// TV box a card pause widened the window to 4000 pieces within minutes and the card then wrote
+// 0.3 MB/s for hours.
+func (w *offlineWindow) diskWaited(last, now time.Time) {
+	if !last.IsZero() && now.Sub(last) < offlineWindowStall {
+		w.lastProgress = now
+	}
+}
+
 // progress updates the window size bookkeeping: on any new verified piece the
 // window collapses back to its base size, after offlineWindowStall without
 // progress it doubles (scarce swarm) up to the number of pieces of the torrent.
@@ -641,6 +653,7 @@ func (w *offlineWindow) update(gt *torrent.Torrent, off *offline.Storage, hash m
 	now := time.Now()
 	stats := gt.Stats()
 	w.received(stats.BytesReadUsefulData.Int64(), now)
+	w.diskWaited(off.DiskWaited(hash), now)
 	w.progress(complete, now)
 
 	var want []int

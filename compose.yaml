@@ -1,6 +1,6 @@
 services:
   torrserver:
-    image: torrserver-offline:matrix152-local.6
+    image: torrserver-offline:matrix152-local.7
     pull_policy: never
     restart: unless-stopped
     ports:
